@@ -27,6 +27,8 @@ npm i
 
 `xcpcio.ts` 支持直接输入 `board.xcpcio.com` 的完整榜单 URL，脚本会自动提取 path 并抓取对应的 `config.json`、`team.json`、`run.json` 等数据。
 
+默认从 `board-data.xcpcio.com/data/` 读取配置，仅在该配置返回 404 时尝试旧的 `board.xcpcio.com/data/`。支持内嵌或由配置引用的队伍和学校数据（引用限 XCPCIO 数据域名），也兼容旧版独立 JSON 文件。URL 查询参数只影响原网页视图，导出的 SRK 会保留所有队伍。
+
 ```bash
 npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational -o out.srk.json
 ```

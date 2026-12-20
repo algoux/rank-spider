@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "xcpcio": "tsx src/programs/xcpcio.ts",
-    "test": "tsx tests/xcpcio-organization-assets.ts && tsx tests/xcpcio-problem-colors.ts"
+    "test": "tsx tests/xcpcio-organization-assets.ts && tsx tests/xcpcio-problem-colors.ts && tsx tests/xcpcio-current-format.ts"
   },
   "keywords": [],
   "author": "bLue",
