@@ -871,9 +871,12 @@ function safeFilenameComponent(value: any, fallback = 'image'): string {
   return text || fallback;
 }
 
-function resolveImageUrl(url: string, baseUrl = `${XCPCIO_DATA_BASE_URL}/`): string {
-  if (/^https?:\/\//i.test(url)) return url;
-  return new URL(url, baseUrl).href;
+function resolveImageUrl(value: string, contestDir: string): string {
+  // XCPCIO normally resolves bare paths from /data/, including sibling *-assets folders.
+  // Explicit ./ and ../ references instead use the contest directory.
+  const ref = value.trim();
+  const base = /^\.\.?\//.test(ref) ? contestDir : new URL('/data/', contestDir);
+  return new URL(ref, base).href;
 }
 
 function selectImageData(imageData: any): any | null {
@@ -967,20 +970,15 @@ function extractImageExtension(imageData: any, defaultExt = 'png'): string {
   return defaultExt;
 }
 
-function templateImageForTeam(template: any, teamId: any): any | null {
-  if (!template) return null;
-  const teamIdValue = String(teamId);
-  if (typeof template === 'string') {
-    return template.replace(/\$\{team_id\}/g, teamIdValue);
-  }
-  if (template !== null && typeof template === 'object' && !Array.isArray(template)) {
-    const image = { ...template };
-    if (typeof image.url === 'string') {
-      image.url = image.url.replace(/\$\{team_id\}/g, teamIdValue);
-    }
-    return image;
-  }
-  return null;
+function templateImage(template: unknown, field: 'organization_id' | 'team_id', id: unknown) {
+  const image = selectImageData(template);
+  const url = getImageUrl(image);
+  if (!url || id == null) return null;
+  const value = String(id);
+  if (!value || value === '.' || value === '..') throw new Error('Invalid image template ID');
+  const resolved = url.split('${' + field + '}').join(encodeURIComponent(value));
+  if (resolved.includes('${')) throw new Error('Unsupported XCPCIO image placeholder');
+  return { url: resolved, mime: image?.mime, type: image?.type };
 }
 
 function teamItems(teams: AnyObject | AnyObject[]): Array<[any, AnyObject]> {
@@ -1035,7 +1033,7 @@ function teamOrganizationId(team: AnyObject): any | null {
   );
 }
 
-function prepareAssets(config: AnyObject, teams: AnyObject | AnyObject[], organizations: AnyObject[], dataBase: string) {
+function prepareAssets(config: AnyObject, teams: AnyObject | AnyObject[], organizations: AnyObject[], contestDir: string) {
   const assets = new LocalAssets();
   function register(image: any, stem: string, fallback = 'png'): string | null {
     if (!selectImageData(image)) return null;
@@ -1047,13 +1045,15 @@ function prepareAssets(config: AnyObject, teams: AnyObject | AnyObject[], organi
     }
     const url = getImageUrl(image);
     if (!url) throw new Error('Missing image URL for ' + filename);
-    return assets.add(filename, { url: resolveImageUrl(url, dataBase) });
+    return assets.add(filename, { url: resolveImageUrl(url, contestDir) });
   }
 
   config.__srk_banner = register(config.banner, 'banner');
   const logos = new Map<string, string>();
   for (const org of organizations) {
-    const logo = register(organizationImageSource(org), 'organization-' + safeFilenameComponent(org.id) + '-logo');
+    const image = organizationImageSource(org) ??
+      templateImage(config.options?.organization_logo_template, 'organization_id', org.id);
+    const logo = register(image, 'organization-' + safeFilenameComponent(org.id) + '-logo');
     if (logo) logos.set(String(org.id), logo);
   }
   for (const [key, team] of teamItems(teams)) {
@@ -1062,7 +1062,8 @@ function prepareAssets(config: AnyObject, teams: AnyObject | AnyObject[], organi
     const stem = 'team-' + safeFilenameComponent(id);
     const avatar = [team.avatar, team.badge].find(source => selectImageData(source) !== null);
     team.avatar = register(avatar, stem + '-avatar') ?? logos.get(String(teamOrganizationId(team)));
-    const photo = team.photo ?? (team.missing_photo ? null : templateImageForTeam(config.options?.team_photo_url_template, id));
+    const photo = selectImageData(team.photo) ??
+      (team.missing_photo ? null : templateImage(config.options?.team_photo_url_template, 'team_id', id));
     team.photo = register(photo, stem + '-photo', 'jpg');
     for (const [index, member] of personItems(team.members).entries()) {
       if (isRecord(member) && member.avatar) {
@@ -1936,7 +1937,7 @@ async function loadAndBuildRank(
     config.contest_name = texts['zh-CN'] ?? fallback;
   }
   contestName = config.contest_name ?? null;
-  const assets = prepareAssets(config, teams, org, dataRoot + '/');
+  const assets = prepareAssets(config, teams, org, contestDir);
 
   setContestUrl(contestPath, config);
   runs.sort((a, b) => a.timestamp - b.timestamp);
