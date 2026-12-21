@@ -54,10 +54,18 @@ const fixtures: Record<string, unknown> = {
 async function main(): Promise<void> {
   const testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcpcio-organization-assets-'));
   const originalFetch = globalThis.fetch;
+  let missing = false;
+  const images = new Set<string>();
+  const fetched: string[] = [];
 
   globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
     const url = String(input);
+    if (images.has(url)) {
+      fetched.push(url);
+      return new Response(logoBytes, { headers: { 'Content-Type': 'image/png' } });
+    }
     if (url === organizationLogoUrl) {
+      if (missing) return new Response('missing', { status: 404 });
       return new Response(logoBytes, { status: 200, headers: { 'Content-Type': 'image/png' } });
     }
     if (Object.prototype.hasOwnProperty.call(fixtures, url)) {
@@ -70,14 +78,71 @@ async function main(): Promise<void> {
   }) as typeof fetch;
 
   try {
-    const result = await generateRank(contestPath, 'out.srk.json', { cwd: testDir });
+    const preview = await generateRank(contestPath, 'preview.srk.json', {
+      cwd: testDir,
+      downloadBanner: false,
+    });
+    assert.equal(preview.ok, true, preview.error ?? '');
+    assert.equal(await fs.pathExists(path.join(testDir, 'assets')), false);
+    const result = await generateRank(contestPath, 'out/out.srk.json', { cwd: testDir });
     assert.equal(result.ok, true, result.error ?? 'rank generation failed');
 
-    const rankObject = await fs.readJson(path.join(testDir, 'out.srk.json'));
-    const avatarPath = 'assets/out/organization-INST-001-logo.png';
+    const rankObject = await fs.readJson(path.join(testDir, 'out/out.srk.json'));
+    const avatarPath = 'assets/organization-INST-001-logo.png';
     assert.equal(rankObject.rows[0].user.organization, 'Fixture University');
     assert.equal(rankObject.rows[0].user.avatar, avatarPath);
-    assert.deepEqual(await fs.readFile(path.join(testDir, avatarPath)), logoBytes);
+    assert.deepEqual(await fs.readFile(path.join(testDir, 'out', avatarPath)), logoBytes);
+    assert.deepEqual(rankObject, await fs.readJson(path.join(testDir, 'preview.srk.json')));
+    await fs.writeFile(path.join(testDir, 'out', avatarPath), 'existing');
+    const failed = await generateRank(contestPath, 'out/another.srk.json', { cwd: testDir });
+    assert.equal(failed.ok, false);
+    assert.equal(await fs.pathExists(path.join(testDir, 'out/another.srk.json')), false);
+    assert.equal(await fs.readFile(path.join(testDir, 'out', avatarPath), 'utf8'), 'existing');
+    missing = true;
+    const unavailable = await generateRank(contestPath, 'missing/out.srk.json', { cwd: testDir });
+    assert.equal(unavailable.ok, false);
+    assert.match(unavailable.error ?? '', /HTTP 404/);
+    assert.equal(await fs.pathExists(path.join(testDir, 'missing/out.srk.json')), false);
+    // Shanghai and Liaoning use a template; EC Final has an extra logos/ component.
+    const config = fixtures[dataBaseUrl + '/config.json'] as any;
+    const team = (fixtures[dataBaseUrl + '/team.json'] as any)['TEAM-001'];
+    const org = (fixtures[dataBaseUrl + '/organizations.json'] as any)[0];
+    const r2 = 'https://r2.xcpcio.com/images/icpc/50th';
+    const logo = r2 + '/ecfinal/organizations/logos/INST-001.png';
+    const photo = r2 + '/xian/teams/TEAM-001.jpg';
+    const banner = 'https://board.xcpcio.com/data/icpc/50th/ecfinal-assets/banner_v2.png';
+    config.options = {
+      organization_logo_template: {
+        url: r2 + '/ecfinal/organizations/logos/${organization_id}.png',
+      },
+      team_photo_url_template: r2 + '/xian/teams/${team_id}.jpg',
+    };
+    config.banner = { url: 'icpc/50th/ecfinal-assets/banner_v2.png' };
+    delete org.logo;
+    for (const url of [logo, photo, banner]) images.add(url);
+    const templated = await generateRank(contestPath, 'templates/rank.srk.json', { cwd: testDir });
+    assert.equal(templated.ok, true, templated.error ?? '');
+    assert.deepEqual(fetched.sort(), [logo, photo, banner].sort());
+    const rank = await fs.readJson(templated.output_path!);
+    assert.equal(rank.rows[0].user.avatar, avatarPath);
+    assert.equal(rank.rows[0].user.photo, 'assets/team-TEAM-001-photo.jpg');
+
+    fetched.length = 0;
+    org.logo = { src: '../shared/logo.png' };
+    team.missing_photo = true;
+    config.banner = './contest/banner.jpg';
+    const direct = [
+      'https://board.xcpcio.com/data/provincial-contest/2026/shared/logo.png',
+      dataBaseUrl + '/contest/banner.jpg',
+    ];
+    direct.forEach((url) => images.add(url));
+    const explicit = await generateRank(contestPath, 'direct/rank.srk.json', { cwd: testDir });
+    assert.equal(explicit.ok, true, explicit.error ?? '');
+    assert.deepEqual(fetched.sort(), direct.sort());
+
+    org.logo = 'https://r2.xcpcio.com.example.org/logo.png';
+    const rejected = await generateRank(contestPath, 'rejected/rank.srk.json', { cwd: testDir });
+    assert.match(rejected.error ?? '', /Unsupported XCPCIO image origin/);
   } finally {
     globalThis.fetch = originalFetch;
     await fs.remove(testDir);

@@ -1,12 +1,16 @@
+import { LocalAssets } from './xcpcio-assets';
 import path from 'path';
 import fs from 'fs-extra';
+import { calculateProblemStatistics } from '@algoux/standard-ranklist-utils';
 
 type AnyObject = Record<string, any>;
 type TimeUnit = 'ms' | 's' | 'min' | 'h' | 'd';
 type SolutionResult = string | null;
 
 const XCPCIO_BASE_URL = 'https://board.xcpcio.com';
-const XCPCIO_DATA_BASE_URL = `${XCPCIO_BASE_URL}/data`;
+const XCPCIO_DATA_BASE_URL = 'https://board-data.xcpcio.com/data';
+const XCPCIO_LEGACY_DATA_BASE_URL = `${XCPCIO_BASE_URL}/data`;
+const XCPCIO_DATA_ROOTS = [XCPCIO_DATA_BASE_URL, XCPCIO_LEGACY_DATA_BASE_URL];
 
 const SR_FIRST_BLOOD = 'FB';
 const SR_ACCEPTED = 'AC';
@@ -64,6 +68,19 @@ const SR_RESULTS: Record<string, string> = {
   INCORRECT: SR_REJECTED,
   PENDING: SR_FROZEN,
   FROZEN: SR_FROZEN,
+  AC: SR_ACCEPTED, OK: SR_ACCEPTED, WA: SR_WRONG_ANSWER,
+  RTE: SR_RUNTIME_ERROR, RE: SR_RUNTIME_ERROR, RT: SR_RUNTIME_ERROR,
+  TL: SR_TIME_LIMIT_EXCEEDED, TLE: SR_TIME_LIMIT_EXCEEDED,
+  ML: SR_MEMORY_LIMIT_EXCEEDED, MLE: SR_MEMORY_LIMIT_EXCEEDED,
+  OL: SR_OUTPUT_LIMIT_EXCEEDED, OLE: SR_OUTPUT_LIMIT_EXCEEDED,
+  CE: SR_COMPILATION_ERROR, PE: SR_PRESENTATION_ERROR, NO: SR_NO_OUTPUT,
+  RJ: SR_REJECTED, JE: SR_REJECTED, JUDGEMENT_FAILED: SR_REJECTED, HACKED: SR_REJECTED,
+  IL: SR_REJECTED, ILE: SR_REJECTED, IDLENESS_LIMIT_EXCEEDED: SR_REJECTED,
+  PD: SR_FROZEN, JUDGING: SR_FROZEN, WAITING: SR_FROZEN,
+  SE: SR_UNKNOWN_ERROR, SYSTEM_ERROR: SR_UNKNOWN_ERROR,
+  CONFIGURATION_ERROR: SR_UNKNOWN_ERROR, CANCELED: SR_UNKNOWN_ERROR,
+  SKIPPED: SR_UNKNOWN_ERROR, SECURITY_VIOLATED: SR_UNKNOWN_ERROR,
+  DENIAL_OF_JUDGEMENT: SR_UNKNOWN_ERROR, PARTIALLY_CORRECT: SR_UNKNOWN_ERROR,
 };
 
 const SRK_DEFAULT_BALLOON_COLOR_PALETTES = [
@@ -311,8 +328,8 @@ export function normalizeContestPath(contestPathOrUrl: string): string {
       throw new Error(`Invalid XCPCIO URL: ${input}`);
     }
 
-    if (url.hostname !== 'board.xcpcio.com') {
-      throw new Error(`XCPCIO URL host must be board.xcpcio.com: ${input}`);
+    if (!['board.xcpcio.com', 'board-data.xcpcio.com'].includes(url.hostname)) {
+      throw new Error(`Unsupported XCPCIO URL host: ${input}`);
     }
     pathname = url.pathname;
   } else {
@@ -331,7 +348,7 @@ export function normalizeContestPath(contestPathOrUrl: string): string {
   if (pathname.startsWith('/data/')) {
     pathname = pathname.slice('/data'.length);
   }
-  return pathname;
+  return pathname.replace(/\/+$/, '');
 }
 
 export function inferPythonStyleOutputPath(contestPathOrUrl: string): string {
@@ -386,26 +403,66 @@ function addUnknown(contestName: any, status: string): void {
   unknownContest.set(url ?? '', item);
 }
 
-async function getJson<T = any>(url: string): Promise<T | undefined> {
+class DataHttpError extends Error {
+  constructor(url: string, readonly status: number) {
+    super(`XCPCIO ${url}: HTTP ${status}`);
+  }
+}
+
+async function getJson<T = unknown>(url: string): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 180_000);
+  const timeout = setTimeout(() => controller.abort(), 30_000);
   try {
-    const result = await fetch(url, {
-      signal: controller.signal,
-    });
-
-    if (result.status !== 200) {
-      console.log('请求被拒绝，状态码：', result.status);
-      return undefined;
-    }
-
-    return (await result.json()) as T;
-  } catch (e) {
-    console.log('请求 URL 发生错误', e);
-    return undefined;
+    const response = await fetch(url, { signal: controller.signal, redirect: 'error' });
+    if (!response.ok) throw new DataHttpError(url, response.status);
+    return (await response.json()) as T;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function isRecord(input: unknown): input is AnyObject {
+  return input !== null && typeof input === 'object' && !Array.isArray(input);
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof DataHttpError && error.status === 404;
+}
+
+async function loadConfig(contestPath: string): Promise<{ config: AnyObject; dataRoot: string }> {
+  for (const dataRoot of XCPCIO_DATA_ROOTS) {
+    try {
+      const config = await getJson(`${dataRoot}${contestPath}/config.json`);
+      if (!isRecord(config)) throw new Error('Invalid XCPCIO config.json');
+      return { config, dataRoot };
+    } catch (error) {
+      // Only a missing config indicates a legacy board. Do not retry denied or invalid data on another host.
+      if (!isNotFound(error) || dataRoot === XCPCIO_LEGACY_DATA_BASE_URL) throw error;
+    }
+  }
+  throw new Error(`XCPCIO contest not found: ${contestPath}`);
+}
+
+async function loadCollection(input: unknown, contestDir: string, file: string): Promise<AnyObject | AnyObject[]> {
+  let data = input;
+  if (data == null || (isRecord(data) && typeof data.url === 'string')) {
+    const url = new URL(isRecord(data) ? data.url : file, contestDir);
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        !XCPCIO_DATA_ROOTS.some((root) => new URL(root).origin === url.origin)) {
+      throw new Error(`Untrusted XCPCIO data origin for ${file}: ${url.origin}`);
+    }
+    data = await getJson(url.href);
+  }
+  if (!isRecord(data) && !Array.isArray(data)) throw new Error(`Invalid XCPCIO ${file}`);
+  const entries = Array.isArray(data) ? data : Object.values(data);
+  if (!entries.every(isRecord)) throw new Error(`Invalid XCPCIO ${file} entry`);
+  return data;
+}
+
+function personItems(input: unknown): unknown[] {
+  if (Array.isArray(input)) return input;
+  if (typeof input === 'string') return input.split(/[\s,、|]+/).filter(Boolean);
+  return input == null ? [] : [input];
 }
 
 function formatTimestampPlus8(seconds: number): string {
@@ -420,7 +477,9 @@ function formatTimestampPlus8(seconds: number): string {
 
 function normalizeContestTimestampSeconds(value: any): number {
   const timestamp = toPythonNumber(value);
-  if (!Number.isFinite(timestamp)) return Number.NaN;
+  if (!Number.isFinite(timestamp)) {
+    return typeof value === 'string' ? Date.parse(value) / 1000 : Number.NaN;
+  }
   if (timestamp > 946684800000) {
     return Math.floor(timestamp / 1000);
   }
@@ -428,6 +487,12 @@ function normalizeContestTimestampSeconds(value: any): number {
 }
 
 function inferRunTimeUnit(config: AnyObject, runs: AnyObject[]): TimeUnit {
+  switch (config.options?.submission_timestamp_unit) {
+    case 'second': return 's';
+    case 'millisecond':
+    case 'microsecond':
+    case 'nanosecond': return 'ms';
+  }
   const firstTimestamp = toPythonNumber(runs[0]?.timestamp);
   if (!Number.isFinite(firstTimestamp)) return 'ms';
   if (firstTimestamp / 1000 < 1) return 's';
@@ -474,9 +539,6 @@ function makeContest(config: AnyObject): AnyObject {
   let endTime = config.end_time;
   const frozenTime = config.frozen_time ?? 0;
   const link = config.link ?? null;
-  const banner = config.__srk_banner ?? config.banner ?? null;
-  let bannerLink = config.__srk_banner_link ?? null;
-
   startTime = normalizeContestTimestampSeconds(startTime);
   endTime = normalizeContestTimestampSeconds(endTime);
 
@@ -500,34 +562,31 @@ function makeContest(config: AnyObject): AnyObject {
     frozenSeconds = 0;
   }
 
-  const duration = (endTime - startTime) / 3600;
-  let processedBanner: AnyObject | string | null = null;
-  if (banner !== null && banner !== undefined) {
-    if (typeof banner === 'string') {
-      processedBanner = bannerLink ? { image: banner, link: bannerLink } : banner;
-    } else if (typeof banner === 'object' && !Array.isArray(banner)) {
-      const originalLink = imageReferenceWithoutDownload(banner);
-      bannerLink = bannerLink ?? imageLink(banner);
-      if (originalLink) {
-        processedBanner = bannerLink ? { image: originalLink, link: bannerLink } : originalLink;
-      }
-    }
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime) {
+    throw new Error('Invalid XCPCIO contest start_time/end_time');
   }
-
+  if (config.freeze_time != null) {
+    const freeze = normalizeContestTimestampSeconds(config.freeze_time);
+    if (!Number.isFinite(freeze) || freeze < startTime || freeze > endTime) {
+      throw new Error('Invalid XCPCIO contest freeze_time');
+    }
+    frozenSeconds = endTime - freeze;
+  }
+  const duration = endTime - startTime;
   const contest: AnyObject = {
     title: config.contest_title ?? {
       'zh-CN': config.contest_name,
       fallback: config.contest_name,
     },
     startAt: formatTimestampPlus8(startTime),
-    duration: [Math.trunc(duration), 'h'],
+    duration: duration % 3600 === 0 ? [duration / 3600, 'h'] : [duration, 's'],
     frozenDuration: [Math.round(frozenSeconds), 's'],
   };
   if (link !== null && link !== undefined) {
     contest.link = link;
   }
-  if (processedBanner !== null) {
-    contest.banner = processedBanner;
+  if (config.__srk_banner) {
+    contest.banner = config.__srk_banner;
   }
   return contest;
 }
@@ -599,7 +658,7 @@ function makeUser(
   return user;
 }
 
-function makeRow(user: AnyObject, score: [number, number], statuses: XcpcioStatus[], numProblems: number): AnyObject {
+function makeRow(user: AnyObject, score: [number, number], statuses: XcpcioStatus[], numProblems: number, penaltySeconds: number): AnyObject {
   const rowStatuses: AnyObject[] = [];
   if (statuses.length === 0) {
     for (let i = 0; i < numProblems; i++) {
@@ -614,7 +673,7 @@ function makeRow(user: AnyObject, score: [number, number], statuses: XcpcioStatu
       const rowStatus: AnyObject = {
         result: status.result,
         time: [
-          Math.max(status.duration - Math.max(status.tries - 1, 0) * 20 * 60, 0),
+          Math.max(status.duration - Math.max(status.tries - 1, 0) * penaltySeconds, 0),
           's',
         ],
         tries: status.tries,
@@ -645,6 +704,8 @@ function buildRank(
   contributors: string[] | undefined,
   penaltyTimeCalculation: 's' | 'min' = 'min',
   isRemarks = false,
+  penaltySeconds = 1200,
+  roundRankToMinute = false,
 ): AnyObject {
   let finalSeries = series;
   const markerLabels = new Set<string>();
@@ -676,15 +737,15 @@ function buildRank(
     sorter: {
       algorithm: 'ICPC',
       config: {
-        noPenaltyResults: [SR_FIRST_BLOOD, SR_ACCEPTED, SR_FROZEN, SR_COMPILATION_ERROR, SR_UNKNOWN_ERROR, null],
-        penalty: [20, 'min'],
+        noPenaltyResults: [SR_FIRST_BLOOD, SR_ACCEPTED, SR_FROZEN, SR_COMPILATION_ERROR, SR_PRESENTATION_ERROR, SR_UNKNOWN_ERROR, null],
+        penalty: penaltySeconds % 60 === 0 ? [penaltySeconds / 60, 'min'] : [penaltySeconds, 's'],
         timePrecision: penaltyTimeCalculation,
         timeRounding: 'floor',
       },
     },
   };
 
-  if (penaltyTimeCalculation === 's') {
+  if (roundRankToMinute) {
     rank.sorter.config.rankingTimePrecision = 'min';
     rank.sorter.config.rankingTimeRounding = 'floor';
   }
@@ -802,10 +863,6 @@ function extractExtension(url: string, defaultExt = 'png'): string {
   return defaultExt;
 }
 
-function toPosixPath(filePath: string): string {
-  return filePath.split(path.sep).join('/');
-}
-
 function safeFilenameComponent(value: any, fallback = 'image'): string {
   const text = String(value ?? fallback)
     .trim()
@@ -814,9 +871,12 @@ function safeFilenameComponent(value: any, fallback = 'image'): string {
   return text || fallback;
 }
 
-function resolveImageUrl(url: string, baseUrl = `${XCPCIO_DATA_BASE_URL}/`): string {
-  if (/^https?:\/\//i.test(url)) return url;
-  return new URL(url, baseUrl).href;
+function resolveImageUrl(value: string, contestDir: string): string {
+  // XCPCIO normally resolves bare paths from /data/, including sibling *-assets folders.
+  // Explicit ./ and ../ references instead use the contest directory.
+  const ref = value.trim();
+  const base = /^\.\.?\//.test(ref) ? contestDir : new URL('/data/', contestDir);
+  return new URL(ref, base).href;
 }
 
 function selectImageData(imageData: any): any | null {
@@ -910,162 +970,20 @@ function extractImageExtension(imageData: any, defaultExt = 'png'): string {
   return defaultExt;
 }
 
-function imageReferenceWithoutDownload(
-  imageData: any,
-  baseUrl = `${XCPCIO_DATA_BASE_URL}/`,
-): string | null {
-  if (typeof imageData === 'string') {
-    if (imageData.startsWith('data:')) return null;
-    return resolveImageUrl(imageData, baseUrl);
-  }
-  const url = getImageUrl(imageData);
-  return url ? resolveImageUrl(url, baseUrl) : null;
-}
-
-function imageLink(imageData: any, baseUrl = `${XCPCIO_DATA_BASE_URL}/`): string | null {
-  const url = getImageUrl(imageData);
-  return url ? resolveImageUrl(url, baseUrl) : null;
-}
-
-async function writeBase64Image(imageData: any, savePath: string): Promise<string | null> {
-  const parsed = parseBase64Image(imageData);
-  if (!parsed) return null;
-
-  try {
-    await fs.ensureDir(path.dirname(savePath));
-    await fs.writeFile(savePath, Buffer.from(parsed.base64, 'base64'));
-    console.log(`图片已保存到: ${savePath}`);
-    return savePath;
-  } catch (e) {
-    console.log(`保存 base64 图片失败: ${savePath}, 错误: ${(e as Error).message}`);
-    return null;
-  }
-}
-
-async function downloadImage(
-  url: string,
-  savePath: string,
-  baseUrl = `${XCPCIO_DATA_BASE_URL}/`,
-): Promise<string | null> {
-  if (!url) return null;
-  const imageUrl = resolveImageUrl(url, baseUrl);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30_000);
-
-  try {
-    await fs.ensureDir(path.dirname(savePath));
-    const response = await fetch(imageUrl, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36',
-        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-        'Accept-Encoding': 'gzip, deflate, br, zstd',
-        'Accept-Language': 'zh-CN,zh;q=0.5',
-        Referer: XCPCIO_BASE_URL,
-        'Sec-Fetch-Dest': 'image',
-        'Sec-Fetch-Mode': 'no-cors',
-        'Sec-Fetch-Site': 'same-origin',
-      },
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const buffer = Buffer.from(await response.arrayBuffer());
-    await fs.writeFile(savePath, buffer);
-    console.log(`图片已保存到: ${savePath}`);
-    return savePath;
-  } catch (e) {
-    console.log(`下载图片失败: ${imageUrl}, 错误: ${(e as Error).message}`);
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function downloadAsset(
-  imageData: any,
-  contestId: string,
-  filenameStem: string,
-  assetBaseDir: string,
-  defaultExt = 'png',
-): Promise<{ path: string | null; ok: boolean }> {
-  if (imageData === null || imageData === undefined) {
-    return { path: null, ok: false };
-  }
-
-  const ext = extractImageExtension(imageData, defaultExt);
-  const filename = `${safeFilenameComponent(filenameStem)}.${ext}`;
-  const relativePath = toPosixPath(path.join('assets', safeFilenameComponent(contestId), filename));
-  const savePath = path.join(assetBaseDir, safeFilenameComponent(contestId), filename);
-
-  if (parseBase64Image(imageData)) {
-    const localPath = await writeBase64Image(imageData, savePath);
-    return { path: localPath ? relativePath : null, ok: localPath !== null };
-  }
-
-  const url = getImageUrl(imageData);
-  if (!url) {
-    return { path: null, ok: false };
-  }
-
-  const localPath = await downloadImage(url, savePath);
-  if (localPath === null) {
-    return { path: imageReferenceWithoutDownload(imageData), ok: false };
-  }
-  return { path: relativePath, ok: true };
-}
-
-async function prepareImageAsset(
-  imageData: any,
-  contestId: string,
-  filenameStem: string,
-  assetBaseDir: string,
-  warnings: string[],
-  warningLabel: string,
-  downloadAssets: boolean,
-  defaultExt = 'png',
-): Promise<string | null> {
-  if (imageData === null || imageData === undefined) return null;
-
-  if (downloadAssets) {
-    const result = await downloadAsset(imageData, contestId, filenameStem, assetBaseDir, defaultExt);
-    if (!result.ok) {
-      warnings.push(
-        result.path === null
-          ? `${warningLabel} 图片素材处理失败`
-          : `${warningLabel} 图片素材下载失败，已回退到远程 URL`,
-      );
-    }
-    return result.path;
-  }
-
-  const imagePath = imageReferenceWithoutDownload(imageData);
-  if (imagePath === null && parseBase64Image(imageData)) {
-    warnings.push(`${warningLabel} 是 base64 图片，已跳过；启用资源下载后可写入 assets/`);
-  }
-  return imagePath;
-}
-
-function templateImageForTeam(template: any, teamId: any): any | null {
-  if (!template) return null;
-  const teamIdValue = String(teamId);
-  if (typeof template === 'string') {
-    return template.replace(/\$\{team_id\}/g, teamIdValue);
-  }
-  if (template !== null && typeof template === 'object' && !Array.isArray(template)) {
-    const image = { ...template };
-    if (typeof image.url === 'string') {
-      image.url = image.url.replace(/\$\{team_id\}/g, teamIdValue);
-    }
-    return image;
-  }
-  return null;
+function templateImage(template: unknown, field: 'organization_id' | 'team_id', id: unknown) {
+  const image = selectImageData(template);
+  const url = getImageUrl(image);
+  if (!url || id == null) return null;
+  const value = String(id);
+  if (!value || value === '.' || value === '..') throw new Error('Invalid image template ID');
+  const resolved = url.split('${' + field + '}').join(encodeURIComponent(value));
+  if (resolved.includes('${')) throw new Error('Unsupported XCPCIO image placeholder');
+  return { url: resolved, mime: image?.mime, type: image?.type };
 }
 
 function teamItems(teams: AnyObject | AnyObject[]): Array<[any, AnyObject]> {
   if (Array.isArray(teams)) {
-    return teams.map((team, index): [any, AnyObject] => [team?.id ?? String(index), team]);
+    return teams.map((team, index): [any, AnyObject] => [team.id ?? team.team_id ?? String(index), team]);
   }
   return Object.entries(teams);
 }
@@ -1115,137 +1033,45 @@ function teamOrganizationId(team: AnyObject): any | null {
   );
 }
 
-async function prepareOrganizationAvatars(
-  contestPath: string,
-  organizations: AnyObject | AnyObject[] | null | undefined,
-  contestId: string,
-  assetBaseDir: string,
-  downloadAssets: boolean,
-  warnings: string[],
-): Promise<Map<string, string>> {
-  const avatars = new Map<string, string>();
-
-  for (const [organizationKey, organization] of organizationItems(organizations)) {
-    if (organization === null || typeof organization !== 'object' || Array.isArray(organization)) {
-      continue;
+function prepareAssets(config: AnyObject, teams: AnyObject | AnyObject[], organizations: AnyObject[], contestDir: string) {
+  const assets = new LocalAssets();
+  function register(image: any, stem: string, fallback = 'png'): string | null {
+    if (!selectImageData(image)) return null;
+    const filename = stem + '.' + extractImageExtension(image, fallback);
+    const embedded = parseBase64Image(image);
+    if (embedded) {
+      if (!MIME_EXTENSIONS[embedded.mime]) throw new Error('Unsupported image type for ' + filename);
+      return assets.add(filename, { bytes: Buffer.from(embedded.base64, 'base64') });
     }
-
-    const organizationId = organization.id ?? organizationKey;
-    const imageSource = organizationImageSource(organization);
-    if (imageSource === null) continue;
-
-    const avatar = await prepareImageAsset(
-      imageSource,
-      contestId,
-      `organization-${safeFilenameComponent(organizationId, 'organization')}-logo`,
-      assetBaseDir,
-      warnings,
-      `${contestPath} organization ${organizationId} logo`,
-      downloadAssets,
-      'png',
-    );
-    if (avatar) {
-      avatars.set(String(organizationId), avatar);
-    }
+    const url = getImageUrl(image);
+    if (!url) throw new Error('Missing image URL for ' + filename);
+    return assets.add(filename, { url: resolveImageUrl(url, contestDir) });
   }
 
-  return avatars;
-}
-
-async function prepareAssets(
-  contestPath: string,
-  config: AnyObject,
-  teams: AnyObject | AnyObject[],
-  organizations: AnyObject | AnyObject[] | null | undefined,
-  contestId: string,
-  assetBaseDir: string,
-  downloadAssets: boolean,
-  warnings: string[],
-): Promise<void> {
-  const banner = config.banner ?? null;
-  if (banner !== null && banner !== undefined) {
-    const bannerImage = await prepareImageAsset(
-      banner,
-      contestId,
-      'banner',
-      assetBaseDir,
-      warnings,
-      `${contestPath} banner`,
-      downloadAssets,
-      'png',
-    );
-    if (bannerImage) {
-      config.__srk_banner = bannerImage;
-      const link = imageLink(banner);
-      if (link) {
-        config.__srk_banner_link = link;
+  config.__srk_banner = register(config.banner, 'banner');
+  const logos = new Map<string, string>();
+  for (const org of organizations) {
+    const image = organizationImageSource(org) ??
+      templateImage(config.options?.organization_logo_template, 'organization_id', org.id);
+    const logo = register(image, 'organization-' + safeFilenameComponent(org.id) + '-logo');
+    if (logo) logos.set(String(org.id), logo);
+  }
+  for (const [key, team] of teamItems(teams)) {
+    if (!isRecord(team)) continue;
+    const id = team.team_id ?? team.id ?? key;
+    const stem = 'team-' + safeFilenameComponent(id);
+    const avatar = [team.avatar, team.badge].find(source => selectImageData(source) !== null);
+    team.avatar = register(avatar, stem + '-avatar') ?? logos.get(String(teamOrganizationId(team)));
+    const photo = selectImageData(team.photo) ??
+      (team.missing_photo ? null : templateImage(config.options?.team_photo_url_template, 'team_id', id));
+    team.photo = register(photo, stem + '-photo', 'jpg');
+    for (const [index, member] of personItems(team.members).entries()) {
+      if (isRecord(member) && member.avatar) {
+        member.avatar = register(member.avatar, stem + '-member-' + index + '-avatar');
       }
     }
   }
-
-  const organizationAvatars = await prepareOrganizationAvatars(
-    contestPath,
-    organizations,
-    contestId,
-    assetBaseDir,
-    downloadAssets,
-    warnings,
-  );
-  const teamPhotoTemplate = config.options?.team_photo_url_template ?? null;
-  for (const [teamKey, team] of teamItems(teams)) {
-    if (team === null || typeof team !== 'object' || Array.isArray(team)) {
-      continue;
-    }
-
-    const teamId = team.team_id ?? team.id ?? teamKey;
-    const filenameId = safeFilenameComponent(teamId, 'team');
-
-    const avatarSource = [team.avatar, team.badge].find(
-      (source) => selectImageData(source) !== null,
-    ) ?? null;
-    if (avatarSource !== null) {
-      const avatar = await prepareImageAsset(
-        avatarSource,
-        contestId,
-        `team-${filenameId}-avatar`,
-        assetBaseDir,
-        warnings,
-        `${contestPath} team ${teamId} avatar`,
-        downloadAssets,
-        'png',
-      );
-      if (avatar) {
-        team.avatar = avatar;
-      }
-    } else {
-      const organizationId = teamOrganizationId(team);
-      const organizationAvatar =
-        organizationId === null ? null : organizationAvatars.get(String(organizationId)) ?? null;
-      if (organizationAvatar) {
-        team.avatar = organizationAvatar;
-      }
-    }
-
-    let photoSource = team.photo ?? null;
-    if (photoSource === null && !(team.missing_photo ?? false)) {
-      photoSource = templateImageForTeam(teamPhotoTemplate, teamId);
-    }
-    if (photoSource !== null) {
-      const photo = await prepareImageAsset(
-        photoSource,
-        contestId,
-        `team-${filenameId}-photo`,
-        assetBaseDir,
-        warnings,
-        `${contestPath} team ${teamId} photo`,
-        downloadAssets,
-        'jpg',
-      );
-      if (photo) {
-        team.photo = photo;
-      }
-    }
-  }
+  return assets;
 }
 
 class XcpcioParser {
@@ -1256,7 +1082,7 @@ class XcpcioParser {
   private numProblems: number;
   private problemIdMap = new Map<any, number>();
   private group: AnyObject;
-  private statistics: Array<[number, number]>;
+  readonly penaltySeconds: number;
   private statuses = new Map<string, XcpcioStatus[]>();
 
   constructor(
@@ -1304,35 +1130,26 @@ class XcpcioParser {
     if (objectHas(config, 'problems') && Array.isArray(config.problems)) {
       config.problems.forEach((prob: any, idx: number) => {
         if (prob !== null && typeof prob === 'object' && !Array.isArray(prob) && objectHas(prob, 'id')) {
-          this.problemIdMap.set(prob.id, idx);
-          const numericId = parseInt(prob.id, 10);
-          if (!Number.isNaN(numericId)) {
-            this.problemIdMap.set(numericId, idx);
-          }
+          this.problemIdMap.set(String(prob.id), idx);
         }
       });
     }
 
     if (this.problemIdMap.size === 0) {
       this.problemIdList.forEach((pid, idx) => {
-        this.problemIdMap.set(pid, idx);
-        this.problemIdMap.set(idx, idx);
+        this.problemIdMap.set(String(pid), idx);
+        if (!this.problemIdMap.has(String(idx))) this.problemIdMap.set(String(idx), idx);
       });
     }
 
+    this.penaltySeconds = typeof config.penalty === 'number' && Number.isFinite(config.penalty) && config.penalty >= 0
+      ? config.penalty : 1200;
     this.group = config.group ?? {};
-    this.statistics = this.problemIdList.map(() => [0, 0]);
     this.calculate();
   }
 
   private teamItems(): Array<[any, AnyObject]> {
-    if (!Array.isArray(this.teams) && this.teams !== null && typeof this.teams === 'object') {
-      return Object.entries(this.teams);
-    }
-    if (Array.isArray(this.teams)) {
-      return this.teams.map((team, i) => [team.id !== undefined ? team.id : String(i), team]);
-    }
-    throw new Error(`Unsupported teams data type: ${typeof this.teams}`);
+    return teamItems(this.teams);
   }
 
   private teamGroupIds(team: AnyObject): any[] {
@@ -1601,7 +1418,7 @@ class XcpcioParser {
         color !== null && !(usesDefaultBalloonColors && color.source === 'legacy')
           ? [color.backgroundColor, color.textColor]
           : undefined;
-      problems.push(makeProblem(this.problemIdList[i], this.statistics[i], style));
+      problems.push(makeProblem(this.problemIdList[i], undefined, style));
     }
     return problems;
   }
@@ -1677,6 +1494,7 @@ class XcpcioParser {
           options: {
             count: {
               value: [gold, silver, bronze],
+              noTied: true,
             },
           },
         }
@@ -1827,19 +1645,9 @@ class XcpcioParser {
     for (const [k, team] of teamsItems) {
       const userMarkers: AnyObject[] = [];
 
-      const coaches: string[] = [];
-      if (team.coach !== null && team.coach !== undefined) {
-        const coachName = this.extractLocalizedName(team.coach);
-        if (coachName) coaches.push(coachName);
-      }
-      if (team.coaches !== null && team.coaches !== undefined) {
-        for (const coachItem of team.coaches) {
-          if (coachItem !== null && String(coachItem).toLowerCase() !== 'null') {
-            const coachName = this.extractLocalizedName(coachItem);
-            if (coachName) coaches.push(coachName);
-          }
-        }
-      }
+      const coaches = personItems(team.coaches ?? team.coach)
+        .map((coach) => this.extractLocalizedName(coach))
+        .filter((name) => name && name.toLowerCase() !== 'null');
 
       const group = this.teamGroupIds(team);
       const official = !this.isStarTeam(team, group);
@@ -1887,7 +1695,7 @@ class XcpcioParser {
         }
       }
 
-      let teamName = team.name ?? '';
+      let teamName = team.name ?? team.team_name ?? '';
       if (teamName !== null && typeof teamName === 'object' && !Array.isArray(teamName)) {
         if (objectHas(teamName, 'texts')) {
           const fallbackLang = teamName.fallback_lang ?? 'zh-CN';
@@ -1911,20 +1719,19 @@ class XcpcioParser {
       let members: Array<string | AnyObject> | null | undefined;
       if (team.members !== null && team.members !== undefined) {
         const processedMembers: AnyObject[] = [];
-        for (const member of team.members) {
+        for (const member of personItems(team.members)) {
           if (member !== null && String(member).toLowerCase() !== 'null') {
             const memberName = this.extractLocalizedName(member);
             if (memberName) {
               const processedMember: AnyObject = { name: memberName };
               if (
-                member !== null &&
-                typeof member === 'object' &&
-                !Array.isArray(member) &&
+                isRecord(member) &&
                 member.role !== null &&
                 member.role !== undefined
               ) {
                 processedMember.role = member.role;
               }
+              if (isRecord(member) && member.avatar) processedMember.avatar = member.avatar;
               processedMembers.push(processedMember);
             }
           }
@@ -1957,20 +1764,20 @@ class XcpcioParser {
       let ctms = 0;
       let lastSolvedTime = 0;
       const statuses = this.statuses.get(pyMapKey(k)) ?? [];
-      const useAccumulateInSeconds = this.options();
+      const precision = this.penaltyMode();
 
       for (const status of statuses) {
         status.duration = Math.floor(status.duration / 1000);
         if (status.result === SR_ACCEPTED || status.result === SR_FIRST_BLOOD) {
           cnt += 1;
-          if (useAccumulateInSeconds) {
+          if (precision !== 'in_minutes') {
             ctms += status.duration;
           } else {
             ctms += Math.floor(status.duration / 60) * 60;
           }
 
           const actualSolveTime =
-            status.duration - 20 * 60 * Math.max(status.tries - 1, 0);
+            status.duration - this.penaltySeconds * Math.max(status.tries - 1, 0);
           if (actualSolveTime > lastSolvedTime) {
             lastSolvedTime = actualSolveTime;
           }
@@ -1979,7 +1786,7 @@ class XcpcioParser {
 
       const score: [number, number] = [
         cnt,
-        useAccumulateInSeconds ? Math.floor(ctms / 60) * 60 : ctms,
+        precision === 'accumulate_in_seconds_and_finally_to_the_minute' ? Math.floor(ctms / 60) * 60 : ctms,
       ];
       data.push({
         user,
@@ -2003,25 +1810,22 @@ class XcpcioParser {
       return 0;
     });
 
-    return data.map((item) => makeRow(item.user, item.score, item.status, this.numProblems));
+    return data.map((item) => makeRow(item.user, item.score, item.status, this.numProblems, this.penaltySeconds));
   }
 
-  options(): boolean {
-    return (
-      this.config.options !== null &&
-      typeof this.config.options === 'object' &&
-      !Array.isArray(this.config.options) &&
-      this.config.options.calculation_of_penalty ===
-        'accumulate_in_seconds_and_finally_to_the_minute'
-    );
+  penaltyMode(): 'in_minutes' | 'in_seconds' | 'accumulate_in_seconds_and_finally_to_the_minute' {
+    const mode = this.config.options?.calculation_of_penalty;
+    return mode === 'in_seconds' || mode === 'accumulate_in_seconds_and_finally_to_the_minute'
+      ? mode : 'in_minutes';
   }
 
   private calculate(): void {
     const firstBlood = this.problemIdList.map((): number | null => null);
 
     for (const run of this.runs) {
+      if (run.is_ignore) continue;
       const rawProblemId = run.problem_id;
-      const problemIdx = this.problemIdMap.get(rawProblemId);
+      const problemIdx = this.problemIdMap.get(String(rawProblemId));
 
       if (problemIdx === undefined) {
         const url = contestUrl.get(this.config.contest_name);
@@ -2045,13 +1849,15 @@ class XcpcioParser {
       }
       const status = this.statuses.get(teamKey)![problemIdx];
 
-      let result = SR_RESULTS[String(run.status).toUpperCase()];
+      let result = SR_RESULTS[String(run.status).trim().toUpperCase()];
       if (result === undefined) {
         addUnknown(this.config.contest_name, run.status);
         continue;
       }
 
       if (status.result === SR_ACCEPTED || status.result === SR_FIRST_BLOOD) {
+        // Preserve post-AC submissions without changing the score or attempt count.
+        status.solutions!.push({ result, time: [run.timestamp, XcpcioParser.timeUnit] });
         continue;
       }
 
@@ -2063,7 +1869,8 @@ class XcpcioParser {
         }
       }
 
-      status.result = result;
+      const notCounted = [SR_COMPILATION_ERROR, SR_PRESENTATION_ERROR, SR_UNKNOWN_ERROR].includes(result);
+      if (!notCounted) status.result = result;
       if (status.solutions === undefined) {
         status.solutions = [];
       }
@@ -2073,48 +1880,54 @@ class XcpcioParser {
       });
 
       if (
-        ![SR_FIRST_BLOOD, SR_ACCEPTED, SR_REJECTED, SR_FROZEN].includes(result)
+        !notCounted && ![SR_FIRST_BLOOD, SR_ACCEPTED, SR_REJECTED, SR_FROZEN].includes(result)
       ) {
         status.result = SR_REJECTED;
       }
 
       if (result === SR_FIRST_BLOOD || result === SR_ACCEPTED) {
-        status.duration = 20 * 60 * 1000 * status.tries + tt;
+        status.duration = this.penaltySeconds * 1000 * status.tries + tt;
       }
 
-      if (![SR_COMPILATION_ERROR, SR_PRESENTATION_ERROR, SR_UNKNOWN_ERROR].includes(result)) {
+      if (!notCounted) {
         status.tries += 1;
       }
 
       this.statuses.get(teamKey)![problemIdx] = status;
 
-      if (result === SR_ACCEPTED || result === SR_FIRST_BLOOD) {
-        this.statistics[problemIdx][0] += 1;
-      }
-      this.statistics[problemIdx][1] += 1;
     }
   }
 }
 
 async function loadAndBuildRank(
   contestPath: string,
-  options: Required<Pick<XcpcioGenerateOptions, 'downloadBanner'>> & {
-    resolvedOutputPath?: string;
-    assetBaseDir?: string;
-  },
+  outputDir?: string,
 ): Promise<XcpcioBuildResult> {
   const warnings: string[] = [];
   const contestUrlValue = `${XCPCIO_BASE_URL}${contestPath}`;
   let contestName: string | null = null;
 
-  const config = await getJson<AnyObject>(`${XCPCIO_DATA_BASE_URL}${contestPath}/config.json`);
-  const teams = await getJson<AnyObject | AnyObject[]>(`${XCPCIO_DATA_BASE_URL}${contestPath}/team.json`);
-  const runs = await getJson<AnyObject[]>(`${XCPCIO_DATA_BASE_URL}${contestPath}/run.json`);
-  const org = await getJson<AnyObject[]>(`${XCPCIO_DATA_BASE_URL}${contestPath}/organizations.json`);
-
-  if (config === undefined) {
-    throw new XcpcioBuildError(`${contestPath} 获取 config.json 失败`, warnings, contestName);
-  }
+  const { config, dataRoot } = await loadConfig(contestPath);
+  const contestDir = `${dataRoot}${contestPath}/`;
+  const [teams, rawRuns, rawOrganizations] = await Promise.all([
+    loadCollection(config.team, contestDir, 'team.json'),
+    loadCollection(null, contestDir, 'run.json'),
+    loadCollection(config.organizations, contestDir, 'organizations.json').catch((error: unknown) => {
+      if (config.organizations != null || !isNotFound(error)) {
+        warnings.push(`获取 XCPCIO 组织数据失败: ${(error as Error).message}`);
+      }
+      return [];
+    }),
+  ]);
+  const scale = config.options?.submission_timestamp_unit === 'microsecond' ? 1000
+    : config.options?.submission_timestamp_unit === 'nanosecond' ? 1_000_000 : 1;
+  const runs = Object.values(rawRuns).map((run) => {
+    if (typeof run.timestamp !== 'number' || !Number.isFinite(run.timestamp) || run.timestamp < 0) {
+      throw new Error('Invalid XCPCIO submission timestamp');
+    }
+    return { ...run, timestamp: run.timestamp / scale } as AnyObject;
+  });
+  const org = organizationItems(rawOrganizations).map(([id, item]) => ({ ...item, id: item.id ?? id }));
   const rawContestName = config.contest_name;
   if (rawContestName !== null && typeof rawContestName === 'object' && !Array.isArray(rawContestName)) {
     const texts: AnyObject = rawContestName.texts ?? {};
@@ -2124,29 +1937,7 @@ async function loadAndBuildRank(
     config.contest_name = texts['zh-CN'] ?? fallback;
   }
   contestName = config.contest_name ?? null;
-  if (teams === undefined) {
-    throw new XcpcioBuildError(`${contestPath} 获取 team.json 失败`, warnings, contestName);
-  }
-  if (runs === undefined) {
-    throw new XcpcioBuildError(`${contestPath} 获取 run.json 失败`, warnings, contestName);
-  }
-  if (org === undefined) {
-    warnings.push(`${contestPath} 获取 organizations.json 失败，将不写入 organization_id 映射`);
-  }
-
-  if (options.resolvedOutputPath && options.assetBaseDir) {
-    const contestId = path.basename(options.resolvedOutputPath).replace(/\.srk\.json$/, '');
-    await prepareAssets(
-      contestPath,
-      config,
-      teams,
-      org,
-      contestId,
-      options.assetBaseDir,
-      options.downloadBanner,
-      warnings,
-    );
-  }
+  const assets = prepareAssets(config, teams, org, contestDir);
 
   setContestUrl(contestPath, config);
   runs.sort((a, b) => a.timestamp - b.timestamp);
@@ -2163,11 +1954,12 @@ async function loadAndBuildRank(
   try {
     const parser = new XcpcioParser(config, teams, runs, org);
     const contest = parser.contest();
+    contest.refLinks = [{ title: 'XCPCIO', link: contestUrlValue }];
     const problems = parser.problems();
     const markers = parser.markers();
     const series = parser.series(markers);
     const rows = parser.rows(markers);
-    const useAccumulateInSeconds = parser.options();
+    const penaltyMode = parser.penaltyMode();
     const onlineContest = isOnlineContest(contestPath, config);
     srkObject = buildRank(
       contest,
@@ -2176,17 +1968,34 @@ async function loadAndBuildRank(
       rows,
       markers,
       ['XCPCIO (https://xcpcio.com)', 'algoUX (https://algoux.org)'],
-      useAccumulateInSeconds ? 's' : 'min',
+      penaltyMode === 'in_minutes' ? 'min' : 's',
       series.remarks && !onlineContest,
+      parser.penaltySeconds,
+      penaltyMode === 'accumulate_in_seconds_and_finally_to_the_minute',
     );
     if (onlineContest) {
       normalizeOnlineFirstBlood(srkObject);
     }
+    calculateProblemStatistics(srkObject as Parameters<typeof calculateProblemStatistics>[0]).forEach((statistics, index) => {
+      srkObject.problems[index].statistics = statistics;
+    });
   } catch (e) {
     if (e instanceof XcpcioBuildError) throw e;
     throw new XcpcioBuildError((e as Error).message, warnings, contestName);
   }
 
+  if (outputDir) {
+    const refs = new Set<string>();
+    if (srkObject.contest.banner) refs.add(srkObject.contest.banner);
+    for (const { user } of srkObject.rows) {
+      if (user.avatar) refs.add(user.avatar);
+      if (user.photo) refs.add(user.photo);
+      for (const member of user.teamMembers ?? []) {
+        if (member.avatar) refs.add(member.avatar);
+      }
+    }
+    await assets.save(outputDir, refs);
+  }
   return {
     srkObject,
     contestName,
@@ -2198,7 +2007,7 @@ async function loadAndBuildRank(
 
 export async function run(contestPath: string): Promise<AnyObject> {
   const normalizedContestPath = normalizeContestPath(contestPath);
-  return (await loadAndBuildRank(normalizedContestPath, { downloadBanner: false })).srkObject;
+  return (await loadAndBuildRank(normalizedContestPath)).srkObject;
 }
 
 export async function generateRank(
@@ -2218,15 +2027,11 @@ export async function generateRank(
     resolvedOutputPath = resolveOutputPath(outputPath, options.cwd);
     console.log(normalizedContestPath, resolvedOutputPath);
 
-    const built = await loadAndBuildRank(normalizedContestPath, {
-      downloadBanner: options.downloadBanner ?? true,
-      resolvedOutputPath,
-      assetBaseDir: path.resolve(options.cwd ?? process.cwd(), 'assets'),
-    });
+    const outputDir = path.dirname(resolvedOutputPath);
+    const built = await loadAndBuildRank(normalizedContestPath, options.downloadBanner === false ? undefined : outputDir);
     contestName = built.contestName;
     warnings.push(...built.warnings);
 
-    const outputDir = path.dirname(resolvedOutputPath);
     if (outputDir) {
       await fs.ensureDir(outputDir);
     }

@@ -27,6 +27,8 @@ npm i
 
 `xcpcio.ts` 支持直接输入 `board.xcpcio.com` 的完整榜单 URL，脚本会自动提取 path 并抓取对应的 `config.json`、`team.json`、`run.json` 等数据。
 
+默认从 `board-data.xcpcio.com/data/` 读取配置，仅在该配置返回 404 时尝试旧的 `board.xcpcio.com/data/`。支持内嵌或由配置引用的队伍和学校数据（引用限 XCPCIO 数据域名），也兼容旧版独立 JSON 文件。URL 查询参数只影响原网页视图，导出的 SRK 会保留所有队伍。
+
 ```bash
 npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational -o out.srk.json
 ```
@@ -44,7 +46,7 @@ npm run xcpcio -- /ccpc/12th/guizhou-invitational -o out.srk.json
   - `/icpc/<year>/<name>` -> `icpc/icpc<year><name>.srk.json`
   - `/ccpc/<series>/<name>` -> `ccpc/ccpc<series><name>.srk.json`
   - `/provincial-contest/<year>/<name>` -> `province/ccpc<year><name>.srk.json`
-- `--no-download-banner`：只生成 SRK JSON，不下载 banner。
+- CLI 默认下载图片到 SRK 同级的 `assets/`，也可显式传入 `--download-banner`。仅预览榜单时可用 `--no-download-banner` 跳过下载，输出的相对路径保持一致。
 
 省略 `-o` 时：
 
@@ -58,10 +60,14 @@ npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational
 ccpc/ccpc12thguizhou-invitational.srk.json
 ```
 
-默认会按 Python 版 `rank_spider/xcpc.py` 的单次爬虫逻辑下载图片资源；如只想生成 SRK JSON，可以加上：
+### 本地整理媒体素材
+
+建议每场比赛使用单独的输出目录，避免不同比赛的同名图片冲突。例如：
 
 ```bash
-npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational -o out.srk.json --no-download-banner
+npm run xcpcio -- https://board.xcpcio.com/icpc/51st/nanchang -o icpc2026nanchang/icpc2026nanchang.srk.json
 ```
 
-图片资源保存位置同 Python 版单次逻辑：`assets/<输出文件名去掉 .srk.json>/*.<ext>`。
+爬虫在本地解析源地址并下载榜单引用的图片。SRK 中只写 `assets/banner.jpg` 等相对路径。下载失败或已有同名文件内容不同时，命令报错并停止写入新榜单，已下载的文件保留在本地。
+
+收录前手动将该场比赛的 `assets/` 目录内容上传至 `srk-storage/<alias>/assets/`。例如上例的 Banner 对应 `srk-storage/icpc2026nanchang/assets/banner.jpg`。收录仓库只提交清洗好的榜单和目录配置。原始榜单链接仅用于注明来源。
