@@ -26,3 +26,10 @@ spidercraft/temp/*
 spidercraft/images/*
 spidercraft/assets/*
 assets/*
+
+# Local credentials
+.env
+.env.*
+!.env.example
+spidercraft/exports/
+*.srk.json.sources.json

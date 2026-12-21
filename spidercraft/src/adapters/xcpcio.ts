@@ -1901,7 +1901,7 @@ class XcpcioParser {
 
 async function loadAndBuildRank(
   contestPath: string,
-  outputDir?: string,
+  outputFile?: string,
 ): Promise<XcpcioBuildResult> {
   const warnings: string[] = [];
   const contestUrlValue = `${XCPCIO_BASE_URL}${contestPath}`;
@@ -1984,7 +1984,7 @@ async function loadAndBuildRank(
     throw new XcpcioBuildError((e as Error).message, warnings, contestName);
   }
 
-  if (outputDir) {
+  if (outputFile) {
     const refs = new Set<string>();
     if (srkObject.contest.banner) refs.add(srkObject.contest.banner);
     for (const { user } of srkObject.rows) {
@@ -1994,7 +1994,7 @@ async function loadAndBuildRank(
         if (member.avatar) refs.add(member.avatar);
       }
     }
-    await assets.save(outputDir, refs);
+    await assets.save(outputFile, contestUrlValue, refs);
   }
   return {
     srkObject,
@@ -2028,7 +2028,7 @@ export async function generateRank(
     console.log(normalizedContestPath, resolvedOutputPath);
 
     const outputDir = path.dirname(resolvedOutputPath);
-    const built = await loadAndBuildRank(normalizedContestPath, options.downloadBanner === false ? undefined : outputDir);
+    const built = await loadAndBuildRank(normalizedContestPath, options.downloadBanner === false ? undefined : resolvedOutputPath);
     contestName = built.contestName;
     warnings.push(...built.warnings);
 

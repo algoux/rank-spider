@@ -89,6 +89,10 @@ async function main(): Promise<void> {
 
     const rankObject = await fs.readJson(path.join(testDir, 'out/out.srk.json'));
     const avatarPath = 'assets/organization-INST-001-logo.png';
+    const sources = await fs.readJson(path.join(testDir, 'out/out.srk.json.sources.json'));
+    assert.equal(sources.assets[avatarPath].source, organizationLogoUrl);
+    assert.equal(sources.board, 'https://board.xcpcio.com' + contestPath);
+    assert(!JSON.stringify(rankObject).includes(organizationLogoUrl));
     assert.equal(rankObject.rows[0].user.organization, 'Fixture University');
     assert.equal(rankObject.rows[0].user.avatar, avatarPath);
     assert.deepEqual(await fs.readFile(path.join(testDir, 'out', avatarPath)), logoBytes);

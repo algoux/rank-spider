@@ -5,7 +5,8 @@
   "private": true,
   "scripts": {
     "xcpcio": "tsx src/programs/xcpcio.ts",
-    "test": "tsx tests/xcpcio-organization-assets.ts && tsx tests/xcpcio-problem-colors.ts && tsx tests/xcpcio-current-format.ts"
+    "test": "tsx tests/xcpcio-organization-assets.ts && tsx tests/xcpcio-problem-colors.ts && tsx tests/xcpcio-current-format.ts && tsx tests/assets.ts",
+    "assets": "tsx src/programs/assets.ts"
   },
   "keywords": [],
   "author": "bLue",
@@ -15,8 +16,10 @@
     "axios": "^0.26.1",
     "cheerio": "^0.22.0",
     "commander": "^11.1.0",
+    "cos-nodejs-sdk-v5": "^3.0.0",
     "crypto-random-string": "^3.3.1",
     "dayjs": "^1.11.13",
+    "dotenv": "^16.6.1",
     "fetch-cookie": "^3.1.0",
     "fs-extra": "^9.1.0",
     "got": "^11.8.6",
@@ -27,6 +30,7 @@
     "p-retry": "^4.6.2",
     "pdf-lib": "^1.17.1",
     "pdf2json": "^3.0.1",
+    "sharp": "^0.34.5",
     "tough-cookie": "^5.1.2",
     "undici": "^5.29.0",
     "xlsx": "^0.18.5"

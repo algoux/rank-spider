@@ -71,3 +71,28 @@ npm run xcpcio -- https://board.xcpcio.com/icpc/51st/nanchang -o icpc2026nanchan
 爬虫在本地解析源地址并下载榜单引用的图片。SRK 中只写 `assets/banner.jpg` 等相对路径。下载失败或已有同名文件内容不同时，命令报错并停止写入新榜单，已下载的文件保留在本地。
 
 收录前手动将该场比赛的 `assets/` 目录内容上传至 `srk-storage/<alias>/assets/`。例如上例的 Banner 对应 `srk-storage/icpc2026nanchang/assets/banner.jpg`。收录仓库只提交清洗好的榜单和目录配置。原始榜单链接仅用于注明来源。
+
+### 本地素材命令
+
+使用 Node.js 22，进入 `spidercraft/` 并运行 `npm ci`。默认从仓库根目录的 `.env` 读取 `COS_SECRET_ID`、`COS_SECRET_KEY`、`COS_BUCKET`（桶名含 APPID）和 `COS_REGION`。临时凭证另需 `COS_SECURITY_TOKEN`。使用 COS 默认请求域名。可以用 `--env-file <文件路径>` 指定其他凭证文件。不要提交凭证。
+
+```bash
+# 下载并校验，不连接 COS。显式追加 --upload 才会在本次导出后上传
+npm run assets -- xcpcio https://board.xcpcio.com/icpc/51st/nanchang --alias icpc2026nanchang-local-test
+
+# 校验本地文件并预览目标目录
+npm run assets -- upload exports/icpc2026nanchang-local-test/icpc2026nanchang-local-test.srk.json --dry-run
+
+# 上传已有榜单的图片，也可在上传中断后重跑
+npm run assets -- upload exports/icpc2026nanchang-local-test/icpc2026nanchang-local-test.srk.json
+```
+
+可用 `--out-dir <目录>` 指定导出根目录。上传时以 SRK 文件名去掉 `.srk.json` 后的部分作为 alias。只处理 Banner、队伍头像、照片和成员头像实际引用的 `assets/<文件名>`。支持 PNG、JPEG、WebP、GIF 和 AVIF，单文件上限 16 MiB、4800 万像素。图片全部通过本地检查后，命令使用 GetObject 和 PutObject 访问 `srk-storage/<alias>/assets/`。内容一致则复用，同名不同内容则报错。新上传的对象逐个读回比对 SHA-256。失败时已写入的文件会保留，可用 upload 子命令继续。不会上传 SRK。
+
+XCPCIO 图片优先使用队伍或学校明确提供的链接，缺失时按配置展开学校 Logo 和队伍照片模板。裸路径从数据根目录解析，`./` 和 `../` 相对比赛目录解析。SVG Banner 导出为静态 PNG，来源记录保留原 SVG 链接。没有图片引用时跳过 COS。
+
+### 素材清单
+
+爬虫将原始榜单地址、图片来源和 SHA-256 保存在本地 `<alias>.srk.json.sources.json`，供分步上传时读取。请将它留在 SRK 旁边，无需提交到收录仓库。来源 URL 不保留查询参数或片段。内嵌图片或缺少来源记录时，`source` 为 `null`。若本地图片与记录的哈希不符，先核实并更新来源。
+
+所有图片读回校验通过后，上传命令写入并读回 `srk-storage/<alias>/manifest.json`。清单记录版本、alias、原始榜单链接、数量和按 SRK 相对路径索引的图片信息（来源 URL、SHA-256、字节数、MIME 类型）。已存在且相同的清单会直接复用。不同的清单会阻止上传，避免覆盖历史记录。
