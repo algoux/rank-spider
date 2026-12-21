@@ -1,3 +1,4 @@
+import { digest, publicURL, Sources, writeSources } from '../asset-sources';
 import path from 'path';
 import fs from 'fs-extra';
 import PQueue from 'p-queue';
@@ -26,7 +27,7 @@ async function readImage(source: Image): Promise<Buffer> {
   return Buffer.from(await response.arrayBuffer());
 }
 
-// Keep the source mapping in memory. Only files referenced by the final rows are exported.
+// Only files referenced by the final rows are exported.
 export class LocalAssets {
   private sources = new Map<string, Image>();
 
@@ -37,8 +38,10 @@ export class LocalAssets {
     return ref;
   }
 
-  async save(outputDir: string, references: Set<string>): Promise<void> {
+  async save(srk: string, board: string, references: Set<string>): Promise<void> {
     if (!references.size) return;
+    const outputDir = path.dirname(srk);
+    const sources: Sources = { board: publicURL(board), assets: {} };
     await fs.ensureDir(path.join(outputDir, 'assets'));
     const queue = new PQueue({ concurrency: 5 });
     const results = await Promise.allSettled(
@@ -49,6 +52,10 @@ export class LocalAssets {
           try {
             const bytes = await readImage(source);
             if (!bytes.length) throw new Error('Empty image');
+            sources.assets[ref] = {
+              source: 'url' in source ? publicURL(source.url) : null,
+              sha256: digest(bytes),
+            };
             const file = path.join(outputDir, ref);
             try {
               await fs.writeFile(file, bytes, { flag: 'wx' });
@@ -66,5 +73,6 @@ export class LocalAssets {
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason;
     }
+    await writeSources(srk, sources);
   }
 }
