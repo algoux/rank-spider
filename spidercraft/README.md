@@ -46,7 +46,7 @@ npm run xcpcio -- /ccpc/12th/guizhou-invitational -o out.srk.json
   - `/icpc/<year>/<name>` -> `icpc/icpc<year><name>.srk.json`
   - `/ccpc/<series>/<name>` -> `ccpc/ccpc<series><name>.srk.json`
   - `/provincial-contest/<year>/<name>` -> `province/ccpc<year><name>.srk.json`
-- 默认只生成 SRK JSON，保留 `contest.refLinks` 和扁平的 `assets/` 相对路径。兼容 `--no-download-banner`。
+- CLI 默认下载图片到 SRK 同级的 `assets/`，也可显式传入 `--download-banner`。仅预览榜单时可用 `--no-download-banner` 跳过下载，输出的相对路径保持一致。
 
 省略 `-o` 时：
 
@@ -60,12 +60,14 @@ npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational
 ccpc/ccpc12thguizhou-invitational.srk.json
 ```
 
-收录时由 srk-collection CI 根据比赛路径和文件名下载素材。例如 `organizations/30/logo.d73cf1bc.png` 对应 `assets/organization-30-logo.d73cf1bc.png`。共享资源用 `xcpcio~` 前缀，路径分隔符用 `~` 表示。
+### 本地整理媒体素材
 
-本地查看需下载图片时使用 `--download-banner`：
+建议每场比赛使用单独的输出目录，避免不同比赛的同名图片冲突。例如：
 
 ```bash
-npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational -o out.srk.json --download-banner
+npm run xcpcio -- https://board.xcpcio.com/icpc/51st/nanchang -o icpc2026nanchang/icpc2026nanchang.srk.json
 ```
 
-图片资源保存位置同 Python 版单次逻辑：`assets/<输出文件名去掉 .srk.json>/*.<ext>`。
+爬虫在本地解析源地址并下载榜单引用的图片。SRK 中只写 `assets/banner.jpg` 等相对路径。下载失败或已有同名文件内容不同时，命令报错并停止写入新榜单，已下载的文件保留在本地。
+
+收录前手动将该场比赛的 `assets/` 目录内容上传至 `srk-storage/<alias>/assets/`。例如上例的 Banner 对应 `srk-storage/icpc2026nanchang/assets/banner.jpg`。收录仓库只提交清洗好的榜单和目录配置。原始榜单链接仅用于注明来源。

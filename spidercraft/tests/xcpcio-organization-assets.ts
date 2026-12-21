@@ -54,10 +54,12 @@ const fixtures: Record<string, unknown> = {
 async function main(): Promise<void> {
   const testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcpcio-organization-assets-'));
   const originalFetch = globalThis.fetch;
+  let missing = false;
 
   globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
     const url = String(input);
     if (url === organizationLogoUrl) {
+      if (missing) return new Response('missing', { status: 404 });
       return new Response(logoBytes, { status: 200, headers: { 'Content-Type': 'image/png' } });
     }
     if (Object.prototype.hasOwnProperty.call(fixtures, url)) {
@@ -70,20 +72,31 @@ async function main(): Promise<void> {
   }) as typeof fetch;
 
   try {
-    const archived = await generateRank(contestPath, 'archive.srk.json', { cwd: testDir });
-    assert.equal(archived.ok, true, archived.error ?? '');
-    const srk = await fs.readJson(path.join(testDir, 'archive.srk.json'));
-    assert.equal(srk.rows[0].user.avatar, 'assets/xcpcio~provincial-contest~2026~shanghai-assets~organizations~INST-001.png');
-    assert.equal(srk.contest.refLinks[0].link, 'https://board.xcpcio.com' + contestPath);
+    const preview = await generateRank(contestPath, 'preview.srk.json', {
+      cwd: testDir,
+      downloadBanner: false,
+    });
+    assert.equal(preview.ok, true, preview.error ?? '');
     assert.equal(await fs.pathExists(path.join(testDir, 'assets')), false);
-    const result = await generateRank(contestPath, 'out.srk.json', { cwd: testDir, downloadBanner: true });
+    const result = await generateRank(contestPath, 'out/out.srk.json', { cwd: testDir });
     assert.equal(result.ok, true, result.error ?? 'rank generation failed');
 
-    const rankObject = await fs.readJson(path.join(testDir, 'out.srk.json'));
-    const avatarPath = 'assets/out/organization-INST-001-logo.png';
+    const rankObject = await fs.readJson(path.join(testDir, 'out/out.srk.json'));
+    const avatarPath = 'assets/organization-INST-001-logo.png';
     assert.equal(rankObject.rows[0].user.organization, 'Fixture University');
     assert.equal(rankObject.rows[0].user.avatar, avatarPath);
-    assert.deepEqual(await fs.readFile(path.join(testDir, avatarPath)), logoBytes);
+    assert.deepEqual(await fs.readFile(path.join(testDir, 'out', avatarPath)), logoBytes);
+    assert.deepEqual(rankObject, await fs.readJson(path.join(testDir, 'preview.srk.json')));
+    await fs.writeFile(path.join(testDir, 'out', avatarPath), 'existing');
+    const failed = await generateRank(contestPath, 'out/another.srk.json', { cwd: testDir });
+    assert.equal(failed.ok, false);
+    assert.equal(await fs.pathExists(path.join(testDir, 'out/another.srk.json')), false);
+    assert.equal(await fs.readFile(path.join(testDir, 'out', avatarPath), 'utf8'), 'existing');
+    missing = true;
+    const unavailable = await generateRank(contestPath, 'missing/out.srk.json', { cwd: testDir });
+    assert.equal(unavailable.ok, false);
+    assert.match(unavailable.error ?? '', /HTTP 404/);
+    assert.equal(await fs.pathExists(path.join(testDir, 'missing/out.srk.json')), false);
   } finally {
     globalThis.fetch = originalFetch;
     await fs.remove(testDir);

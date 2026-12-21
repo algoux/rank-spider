@@ -1,4 +1,4 @@
-import { assetPath } from './xcpcio-assets';
+import { LocalAssets } from './xcpcio-assets';
 import path from 'path';
 import fs from 'fs-extra';
 import { calculateProblemStatistics } from '@algoux/standard-ranklist-utils';
@@ -863,10 +863,6 @@ function extractExtension(url: string, defaultExt = 'png'): string {
   return defaultExt;
 }
 
-function toPosixPath(filePath: string): string {
-  return filePath.split(path.sep).join('/');
-}
-
 function safeFilenameComponent(value: any, fallback = 'image'): string {
   const text = String(value ?? fallback)
     .trim()
@@ -971,128 +967,6 @@ function extractImageExtension(imageData: any, defaultExt = 'png'): string {
   return defaultExt;
 }
 
-function imageReferenceWithoutDownload(
-  imageData: any,
-  baseUrl = `${XCPCIO_DATA_BASE_URL}/`,
-): string | null {
-  if (typeof imageData === 'string') {
-    if (imageData.startsWith('data:')) return null;
-    return resolveImageUrl(imageData, baseUrl);
-  }
-  const url = getImageUrl(imageData);
-  return url ? resolveImageUrl(url, baseUrl) : null;
-}
-
-function absoluteImageSource(image: any, dataBase: string): any {
-  if (parseBase64Image(image)) return image;
-  return imageReferenceWithoutDownload(image, dataBase) ?? image;
-}
-
-async function writeBase64Image(imageData: any, savePath: string): Promise<string | null> {
-  const parsed = parseBase64Image(imageData);
-  if (!parsed) return null;
-
-  try {
-    await fs.ensureDir(path.dirname(savePath));
-    await fs.writeFile(savePath, Buffer.from(parsed.base64, 'base64'));
-    console.log(`图片已保存到: ${savePath}`);
-    return savePath;
-  } catch (e) {
-    console.log(`保存 base64 图片失败: ${savePath}, 错误: ${(e as Error).message}`);
-    return null;
-  }
-}
-
-async function downloadImage(
-  url: string,
-  savePath: string,
-  baseUrl = `${XCPCIO_DATA_BASE_URL}/`,
-): Promise<string | null> {
-  if (!url) return null;
-  const imageUrl = resolveImageUrl(url, baseUrl);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30_000);
-
-  try {
-    await fs.ensureDir(path.dirname(savePath));
-    const response = await fetch(imageUrl, {
-      signal: controller.signal,
-      headers: {
-        Accept: 'image/*',
-      },
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const buffer = Buffer.from(await response.arrayBuffer());
-    await fs.writeFile(savePath, buffer);
-    console.log(`图片已保存到: ${savePath}`);
-    return savePath;
-  } catch (e) {
-    console.log(`下载图片失败: ${imageUrl}, 错误: ${(e as Error).message}`);
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function downloadAsset(
-  imageData: any,
-  contestId: string,
-  filenameStem: string,
-  assetBaseDir: string,
-  defaultExt = 'png',
-): Promise<{ path: string | null; ok: boolean }> {
-  if (imageData === null || imageData === undefined) {
-    return { path: null, ok: false };
-  }
-
-  const ext = extractImageExtension(imageData, defaultExt);
-  const filename = `${safeFilenameComponent(filenameStem)}.${ext}`;
-  const relativePath = toPosixPath(path.join('assets', safeFilenameComponent(contestId), filename));
-  const savePath = path.join(assetBaseDir, safeFilenameComponent(contestId), filename);
-
-  if (parseBase64Image(imageData)) {
-    const localPath = await writeBase64Image(imageData, savePath);
-    return { path: localPath ? relativePath : null, ok: localPath !== null };
-  }
-
-  const url = getImageUrl(imageData);
-  if (!url) {
-    return { path: null, ok: false };
-  }
-
-  const localPath = await downloadImage(url, savePath);
-  if (localPath === null) {
-    return { path: null, ok: false };
-  }
-  return { path: relativePath, ok: true };
-}
-
-async function prepareImageAsset(
-  imageData: any,
-  contestId: string,
-  filenameStem: string,
-  assetBaseDir: string,
-  warningLabel: string,
-  downloadAssets: boolean,
-  defaultExt = 'png',
-): Promise<string | null> {
-  if (imageData === null || imageData === undefined) return null;
-
-  if (downloadAssets) {
-    const result = await downloadAsset(imageData, contestId, filenameStem, assetBaseDir, defaultExt);
-    if (!result.ok) throw new Error(warningLabel + ' 图片素材下载失败');
-    return result.path;
-  }
-
-  const imagePath = imageReferenceWithoutDownload(imageData);
-  if (imagePath === null && parseBase64Image(imageData)) {
-    throw new Error(`${warningLabel} 是 base64 图片，请使用 --download-banner 下载到本地`);
-  }
-  return imagePath;
-}
-
 function templateImageForTeam(template: any, teamId: any): any | null {
   if (!template) return null;
   const teamIdValue = String(teamId);
@@ -1161,129 +1035,42 @@ function teamOrganizationId(team: AnyObject): any | null {
   );
 }
 
-async function prepareOrganizationAvatars(
-  contestPath: string,
-  organizations: AnyObject | AnyObject[] | null | undefined,
-  contestId: string,
-  assetBaseDir: string,
-  downloadAssets: boolean,
-  dataBase: string,
-): Promise<Map<string, string>> {
-  const avatars = new Map<string, string>();
-
-  for (const [organizationKey, organization] of organizationItems(organizations)) {
-    if (organization === null || typeof organization !== 'object' || Array.isArray(organization)) {
-      continue;
+function prepareAssets(config: AnyObject, teams: AnyObject | AnyObject[], organizations: AnyObject[], dataBase: string) {
+  const assets = new LocalAssets();
+  function register(image: any, stem: string, fallback = 'png'): string | null {
+    if (!selectImageData(image)) return null;
+    const filename = stem + '.' + extractImageExtension(image, fallback);
+    const embedded = parseBase64Image(image);
+    if (embedded) {
+      if (!MIME_EXTENSIONS[embedded.mime]) throw new Error('Unsupported image type for ' + filename);
+      return assets.add(filename, { bytes: Buffer.from(embedded.base64, 'base64') });
     }
-
-    const organizationId = organization.id ?? organizationKey;
-    const imageSource = organizationImageSource(organization);
-    if (imageSource === null) continue;
-
-    const avatar = await prepareImageAsset(
-      absoluteImageSource(imageSource, dataBase),
-      contestId,
-      `organization-${safeFilenameComponent(organizationId, 'organization')}-logo`,
-      assetBaseDir,
-      `${contestPath} organization ${organizationId} logo`,
-      downloadAssets,
-      'png',
-    );
-    if (avatar) {
-      avatars.set(String(organizationId), avatar);
-    }
+    const url = getImageUrl(image);
+    if (!url) throw new Error('Missing image URL for ' + filename);
+    return assets.add(filename, { url: resolveImageUrl(url, dataBase) });
   }
 
-  return avatars;
-}
-
-async function prepareAssets(
-  contestPath: string,
-  config: AnyObject,
-  teams: AnyObject | AnyObject[],
-  organizations: AnyObject | AnyObject[] | null | undefined,
-  contestId: string,
-  assetBaseDir: string,
-  downloadAssets: boolean,
-  dataBase: string,
-): Promise<void> {
-  const banner = config.banner ?? null;
-  if (banner !== null && banner !== undefined) {
-    const bannerImage = await prepareImageAsset(
-      absoluteImageSource(banner, dataBase),
-      contestId,
-      'banner',
-      assetBaseDir,
-      `${contestPath} banner`,
-      downloadAssets,
-      'png',
-    );
-    if (bannerImage) {
-      config.__srk_banner = bannerImage;
-    }
+  config.__srk_banner = register(config.banner, 'banner');
+  const logos = new Map<string, string>();
+  for (const org of organizations) {
+    const logo = register(organizationImageSource(org), 'organization-' + safeFilenameComponent(org.id) + '-logo');
+    if (logo) logos.set(String(org.id), logo);
   }
-
-  const organizationAvatars = await prepareOrganizationAvatars(
-    contestPath,
-    organizations,
-    contestId,
-    assetBaseDir,
-    downloadAssets,
-    dataBase,
-  );
-  const teamPhotoTemplate = config.options?.team_photo_url_template ?? null;
-  for (const [teamKey, team] of teamItems(teams)) {
-    if (team === null || typeof team !== 'object' || Array.isArray(team)) {
-      continue;
-    }
-
-    const teamId = team.team_id ?? team.id ?? teamKey;
-    const filenameId = safeFilenameComponent(teamId, 'team');
-
-    const avatarSource = [team.avatar, team.badge].find(
-      (source) => selectImageData(source) !== null,
-    ) ?? null;
-    if (avatarSource !== null) {
-      const avatar = await prepareImageAsset(
-        absoluteImageSource(avatarSource, dataBase),
-        contestId,
-        `team-${filenameId}-avatar`,
-        assetBaseDir,
-        `${contestPath} team ${teamId} avatar`,
-        downloadAssets,
-        'png',
-      );
-      if (avatar) {
-        team.avatar = avatar;
-      }
-    } else {
-      const organizationId = teamOrganizationId(team);
-      const organizationAvatar =
-        organizationId === null ? null : organizationAvatars.get(String(organizationId)) ?? null;
-      if (organizationAvatar) {
-        team.avatar = organizationAvatar;
-      }
-    }
-
-    let photoSource = team.photo ?? null;
-    if (photoSource === null && !(team.missing_photo ?? false)) {
-      photoSource = templateImageForTeam(teamPhotoTemplate, teamId);
-    }
-    if (photoSource !== null) {
-      const photo = await prepareImageAsset(
-        absoluteImageSource(photoSource, dataBase),
-        contestId,
-        `team-${filenameId}-photo`,
-        assetBaseDir,
-        `${contestPath} team ${teamId} photo`,
-        downloadAssets,
-        'jpg',
-      );
-      if (photo) {
-        team.photo = photo;
+  for (const [key, team] of teamItems(teams)) {
+    if (!isRecord(team)) continue;
+    const id = team.team_id ?? team.id ?? key;
+    const stem = 'team-' + safeFilenameComponent(id);
+    const avatar = [team.avatar, team.badge].find(source => selectImageData(source) !== null);
+    team.avatar = register(avatar, stem + '-avatar') ?? logos.get(String(teamOrganizationId(team)));
+    const photo = team.photo ?? (team.missing_photo ? null : templateImageForTeam(config.options?.team_photo_url_template, id));
+    team.photo = register(photo, stem + '-photo', 'jpg');
+    for (const [index, member] of personItems(team.members).entries()) {
+      if (isRecord(member) && member.avatar) {
+        member.avatar = register(member.avatar, stem + '-member-' + index + '-avatar');
       }
     }
   }
+  return assets;
 }
 
 class XcpcioParser {
@@ -1943,6 +1730,7 @@ class XcpcioParser {
               ) {
                 processedMember.role = member.role;
               }
+              if (isRecord(member) && member.avatar) processedMember.avatar = member.avatar;
               processedMembers.push(processedMember);
             }
           }
@@ -2112,10 +1900,7 @@ class XcpcioParser {
 
 async function loadAndBuildRank(
   contestPath: string,
-  options: Required<Pick<XcpcioGenerateOptions, 'downloadBanner'>> & {
-    resolvedOutputPath?: string;
-    assetBaseDir?: string;
-  },
+  outputDir?: string,
 ): Promise<XcpcioBuildResult> {
   const warnings: string[] = [];
   const contestUrlValue = `${XCPCIO_BASE_URL}${contestPath}`;
@@ -2151,16 +1936,7 @@ async function loadAndBuildRank(
     config.contest_name = texts['zh-CN'] ?? fallback;
   }
   contestName = config.contest_name ?? null;
-  await prepareAssets(
-    contestPath,
-    config,
-    teams,
-    org,
-    path.basename(options.resolvedOutputPath ?? '').replace(/\.srk\.json$/, ''),
-    options.assetBaseDir ?? '',
-    options.downloadBanner,
-    `${dataRoot}/`,
-  );
+  const assets = prepareAssets(config, teams, org, dataRoot + '/');
 
   setContestUrl(contestPath, config);
   runs.sort((a, b) => a.timestamp - b.timestamp);
@@ -2182,21 +1958,6 @@ async function loadAndBuildRank(
     const markers = parser.markers();
     const series = parser.series(markers);
     const rows = parser.rows(markers);
-    if (!options.downloadBanner) {
-      if (contest.banner) {
-        contest.banner = assetPath(contest.banner, contestPath);
-      }
-      for (const { user } of rows) {
-        for (const item of [user, ...(user.teamMembers ?? [])]) {
-          for (const field of ['avatar', 'photo']) {
-            if (item[field]) {
-              const source = absoluteImageSource(item[field], dataRoot + '/');
-              item[field] = assetPath(source, contestPath);
-            }
-          }
-        }
-      }
-    }
     const penaltyMode = parser.penaltyMode();
     const onlineContest = isOnlineContest(contestPath, config);
     srkObject = buildRank(
@@ -2222,6 +1983,18 @@ async function loadAndBuildRank(
     throw new XcpcioBuildError((e as Error).message, warnings, contestName);
   }
 
+  if (outputDir) {
+    const refs = new Set<string>();
+    if (srkObject.contest.banner) refs.add(srkObject.contest.banner);
+    for (const { user } of srkObject.rows) {
+      if (user.avatar) refs.add(user.avatar);
+      if (user.photo) refs.add(user.photo);
+      for (const member of user.teamMembers ?? []) {
+        if (member.avatar) refs.add(member.avatar);
+      }
+    }
+    await assets.save(outputDir, refs);
+  }
   return {
     srkObject,
     contestName,
@@ -2233,7 +2006,7 @@ async function loadAndBuildRank(
 
 export async function run(contestPath: string): Promise<AnyObject> {
   const normalizedContestPath = normalizeContestPath(contestPath);
-  return (await loadAndBuildRank(normalizedContestPath, { downloadBanner: false })).srkObject;
+  return (await loadAndBuildRank(normalizedContestPath)).srkObject;
 }
 
 export async function generateRank(
@@ -2253,15 +2026,11 @@ export async function generateRank(
     resolvedOutputPath = resolveOutputPath(outputPath, options.cwd);
     console.log(normalizedContestPath, resolvedOutputPath);
 
-    const built = await loadAndBuildRank(normalizedContestPath, {
-      downloadBanner: options.downloadBanner ?? false,
-      resolvedOutputPath,
-      assetBaseDir: path.resolve(options.cwd ?? process.cwd(), 'assets'),
-    });
+    const outputDir = path.dirname(resolvedOutputPath);
+    const built = await loadAndBuildRank(normalizedContestPath, options.downloadBanner === false ? undefined : outputDir);
     contestName = built.contestName;
     warnings.push(...built.warnings);
 
-    const outputDir = path.dirname(resolvedOutputPath);
     if (outputDir) {
       await fs.ensureDir(outputDir);
     }

@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   try {
     const rank = await run(input);
     assert.equal(rank.contest.banner, 'assets/banner.jpg');
-    assert.equal(rank.rows[0].user.avatar, 'assets/organization-30-logo.d73cf1bc.png');
+    assert.equal(rank.rows[0].user.avatar, 'assets/organization-org-logo.png');
     assert.equal(rank.contest.title.en, 'Modern board');
     assert.equal(rank.contest.startAt, config.start_time);
     assert.deepEqual(rank.contest.duration, [5400, 's']);
