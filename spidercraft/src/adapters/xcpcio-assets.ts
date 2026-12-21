@@ -8,9 +8,12 @@ async function readImage(source: Image): Promise<Buffer> {
   if ('bytes' in source) return source.bytes;
   const url = new URL(source.url);
   if (
-    !['https://board-data.xcpcio.com', 'https://board.xcpcio.com', 'https://xcpcio.com'].includes(
-      url.origin,
-    ) ||
+    ![
+      'https://board-data.xcpcio.com',
+      'https://board.xcpcio.com',
+      'https://xcpcio.com',
+      'https://r2.xcpcio.com',
+    ].includes(url.origin) ||
     url.username ||
     url.password
   )

@@ -55,9 +55,15 @@ async function main(): Promise<void> {
   const testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xcpcio-organization-assets-'));
   const originalFetch = globalThis.fetch;
   let missing = false;
+  const images = new Set<string>();
+  const fetched: string[] = [];
 
   globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
     const url = String(input);
+    if (images.has(url)) {
+      fetched.push(url);
+      return new Response(logoBytes, { headers: { 'Content-Type': 'image/png' } });
+    }
     if (url === organizationLogoUrl) {
       if (missing) return new Response('missing', { status: 404 });
       return new Response(logoBytes, { status: 200, headers: { 'Content-Type': 'image/png' } });
@@ -97,6 +103,46 @@ async function main(): Promise<void> {
     assert.equal(unavailable.ok, false);
     assert.match(unavailable.error ?? '', /HTTP 404/);
     assert.equal(await fs.pathExists(path.join(testDir, 'missing/out.srk.json')), false);
+    // Shanghai and Liaoning use a template; EC Final has an extra logos/ component.
+    const config = fixtures[dataBaseUrl + '/config.json'] as any;
+    const team = (fixtures[dataBaseUrl + '/team.json'] as any)['TEAM-001'];
+    const org = (fixtures[dataBaseUrl + '/organizations.json'] as any)[0];
+    const r2 = 'https://r2.xcpcio.com/images/icpc/50th';
+    const logo = r2 + '/ecfinal/organizations/logos/INST-001.png';
+    const photo = r2 + '/xian/teams/TEAM-001.jpg';
+    const banner = 'https://board.xcpcio.com/data/icpc/50th/ecfinal-assets/banner_v2.png';
+    config.options = {
+      organization_logo_template: {
+        url: r2 + '/ecfinal/organizations/logos/${organization_id}.png',
+      },
+      team_photo_url_template: r2 + '/xian/teams/${team_id}.jpg',
+    };
+    config.banner = { url: 'icpc/50th/ecfinal-assets/banner_v2.png' };
+    delete org.logo;
+    for (const url of [logo, photo, banner]) images.add(url);
+    const templated = await generateRank(contestPath, 'templates/rank.srk.json', { cwd: testDir });
+    assert.equal(templated.ok, true, templated.error ?? '');
+    assert.deepEqual(fetched.sort(), [logo, photo, banner].sort());
+    const rank = await fs.readJson(templated.output_path!);
+    assert.equal(rank.rows[0].user.avatar, avatarPath);
+    assert.equal(rank.rows[0].user.photo, 'assets/team-TEAM-001-photo.jpg');
+
+    fetched.length = 0;
+    org.logo = { src: '../shared/logo.png' };
+    team.missing_photo = true;
+    config.banner = './contest/banner.jpg';
+    const direct = [
+      'https://board.xcpcio.com/data/provincial-contest/2026/shared/logo.png',
+      dataBaseUrl + '/contest/banner.jpg',
+    ];
+    direct.forEach((url) => images.add(url));
+    const explicit = await generateRank(contestPath, 'direct/rank.srk.json', { cwd: testDir });
+    assert.equal(explicit.ok, true, explicit.error ?? '');
+    assert.deepEqual(fetched.sort(), direct.sort());
+
+    org.logo = 'https://r2.xcpcio.com.example.org/logo.png';
+    const rejected = await generateRank(contestPath, 'rejected/rank.srk.json', { cwd: testDir });
+    assert.match(rejected.error ?? '', /Unsupported XCPCIO image origin/);
   } finally {
     globalThis.fetch = originalFetch;
     await fs.remove(testDir);
