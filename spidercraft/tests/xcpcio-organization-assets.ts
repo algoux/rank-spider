@@ -70,7 +70,13 @@ async function main(): Promise<void> {
   }) as typeof fetch;
 
   try {
-    const result = await generateRank(contestPath, 'out.srk.json', { cwd: testDir });
+    const archived = await generateRank(contestPath, 'archive.srk.json', { cwd: testDir });
+    assert.equal(archived.ok, true, archived.error ?? '');
+    const srk = await fs.readJson(path.join(testDir, 'archive.srk.json'));
+    assert.equal(srk.rows[0].user.avatar, 'assets/xcpcio~provincial-contest~2026~shanghai-assets~organizations~INST-001.png');
+    assert.equal(srk.contest.refLinks[0].link, 'https://board.xcpcio.com' + contestPath);
+    assert.equal(await fs.pathExists(path.join(testDir, 'assets')), false);
+    const result = await generateRank(contestPath, 'out.srk.json', { cwd: testDir, downloadBanner: true });
     assert.equal(result.ok, true, result.error ?? 'rank generation failed');
 
     const rankObject = await fs.readJson(path.join(testDir, 'out.srk.json'));

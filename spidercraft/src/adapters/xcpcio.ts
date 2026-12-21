@@ -1,3 +1,4 @@
+import { assetPath } from './xcpcio-assets';
 import path from 'path';
 import fs from 'fs-extra';
 import { calculateProblemStatistics } from '@algoux/standard-ranklist-utils';
@@ -538,9 +539,6 @@ function makeContest(config: AnyObject): AnyObject {
   let endTime = config.end_time;
   const frozenTime = config.frozen_time ?? 0;
   const link = config.link ?? null;
-  const banner = config.__srk_banner ?? config.banner ?? null;
-  let bannerLink = config.__srk_banner_link ?? null;
-
   startTime = normalizeContestTimestampSeconds(startTime);
   endTime = normalizeContestTimestampSeconds(endTime);
 
@@ -575,19 +573,6 @@ function makeContest(config: AnyObject): AnyObject {
     frozenSeconds = endTime - freeze;
   }
   const duration = endTime - startTime;
-  let processedBanner: AnyObject | string | null = null;
-  if (banner !== null && banner !== undefined) {
-    if (typeof banner === 'string') {
-      processedBanner = bannerLink ? { image: banner, link: bannerLink } : banner;
-    } else if (typeof banner === 'object' && !Array.isArray(banner)) {
-      const originalLink = imageReferenceWithoutDownload(banner);
-      bannerLink = bannerLink ?? imageLink(banner);
-      if (originalLink) {
-        processedBanner = bannerLink ? { image: originalLink, link: bannerLink } : originalLink;
-      }
-    }
-  }
-
   const contest: AnyObject = {
     title: config.contest_title ?? {
       'zh-CN': config.contest_name,
@@ -600,8 +585,8 @@ function makeContest(config: AnyObject): AnyObject {
   if (link !== null && link !== undefined) {
     contest.link = link;
   }
-  if (processedBanner !== null) {
-    contest.banner = processedBanner;
+  if (config.__srk_banner) {
+    contest.banner = config.__srk_banner;
   }
   return contest;
 }
@@ -998,11 +983,6 @@ function imageReferenceWithoutDownload(
   return url ? resolveImageUrl(url, baseUrl) : null;
 }
 
-function imageLink(imageData: any, baseUrl = `${XCPCIO_DATA_BASE_URL}/`): string | null {
-  const url = getImageUrl(imageData);
-  return url ? resolveImageUrl(url, baseUrl) : null;
-}
-
 function absoluteImageSource(image: any, dataBase: string): any {
   if (parseBase64Image(image)) return image;
   return imageReferenceWithoutDownload(image, dataBase) ?? image;
@@ -1084,7 +1064,7 @@ async function downloadAsset(
 
   const localPath = await downloadImage(url, savePath);
   if (localPath === null) {
-    return { path: imageReferenceWithoutDownload(imageData), ok: false };
+    return { path: null, ok: false };
   }
   return { path: relativePath, ok: true };
 }
@@ -1094,7 +1074,6 @@ async function prepareImageAsset(
   contestId: string,
   filenameStem: string,
   assetBaseDir: string,
-  warnings: string[],
   warningLabel: string,
   downloadAssets: boolean,
   defaultExt = 'png',
@@ -1103,19 +1082,13 @@ async function prepareImageAsset(
 
   if (downloadAssets) {
     const result = await downloadAsset(imageData, contestId, filenameStem, assetBaseDir, defaultExt);
-    if (!result.ok) {
-      warnings.push(
-        result.path === null
-          ? `${warningLabel} 图片素材处理失败`
-          : `${warningLabel} 图片素材下载失败，已回退到远程 URL`,
-      );
-    }
+    if (!result.ok) throw new Error(warningLabel + ' 图片素材下载失败');
     return result.path;
   }
 
   const imagePath = imageReferenceWithoutDownload(imageData);
   if (imagePath === null && parseBase64Image(imageData)) {
-    warnings.push(`${warningLabel} 是 base64 图片，已跳过；启用资源下载后可写入 assets/`);
+    throw new Error(`${warningLabel} 是 base64 图片，请使用 --download-banner 下载到本地`);
   }
   return imagePath;
 }
@@ -1194,7 +1167,6 @@ async function prepareOrganizationAvatars(
   contestId: string,
   assetBaseDir: string,
   downloadAssets: boolean,
-  warnings: string[],
   dataBase: string,
 ): Promise<Map<string, string>> {
   const avatars = new Map<string, string>();
@@ -1213,7 +1185,6 @@ async function prepareOrganizationAvatars(
       contestId,
       `organization-${safeFilenameComponent(organizationId, 'organization')}-logo`,
       assetBaseDir,
-      warnings,
       `${contestPath} organization ${organizationId} logo`,
       downloadAssets,
       'png',
@@ -1234,7 +1205,6 @@ async function prepareAssets(
   contestId: string,
   assetBaseDir: string,
   downloadAssets: boolean,
-  warnings: string[],
   dataBase: string,
 ): Promise<void> {
   const banner = config.banner ?? null;
@@ -1244,17 +1214,12 @@ async function prepareAssets(
       contestId,
       'banner',
       assetBaseDir,
-      warnings,
       `${contestPath} banner`,
       downloadAssets,
       'png',
     );
     if (bannerImage) {
       config.__srk_banner = bannerImage;
-      const link = imageLink(banner, dataBase);
-      if (link) {
-        config.__srk_banner_link = link;
-      }
     }
   }
 
@@ -1264,7 +1229,6 @@ async function prepareAssets(
     contestId,
     assetBaseDir,
     downloadAssets,
-    warnings,
     dataBase,
   );
   const teamPhotoTemplate = config.options?.team_photo_url_template ?? null;
@@ -1285,7 +1249,6 @@ async function prepareAssets(
         contestId,
         `team-${filenameId}-avatar`,
         assetBaseDir,
-        warnings,
         `${contestPath} team ${teamId} avatar`,
         downloadAssets,
         'png',
@@ -1312,7 +1275,6 @@ async function prepareAssets(
         contestId,
         `team-${filenameId}-photo`,
         assetBaseDir,
-        warnings,
         `${contestPath} team ${teamId} photo`,
         downloadAssets,
         'jpg',
@@ -2189,20 +2151,16 @@ async function loadAndBuildRank(
     config.contest_name = texts['zh-CN'] ?? fallback;
   }
   contestName = config.contest_name ?? null;
-  if (options.resolvedOutputPath && options.assetBaseDir) {
-    const contestId = path.basename(options.resolvedOutputPath).replace(/\.srk\.json$/, '');
-    await prepareAssets(
-      contestPath,
-      config,
-      teams,
-      org,
-      contestId,
-      options.assetBaseDir,
-      options.downloadBanner,
-      warnings,
-      `${dataRoot}/`,
-    );
-  }
+  await prepareAssets(
+    contestPath,
+    config,
+    teams,
+    org,
+    path.basename(options.resolvedOutputPath ?? '').replace(/\.srk\.json$/, ''),
+    options.assetBaseDir ?? '',
+    options.downloadBanner,
+    `${dataRoot}/`,
+  );
 
   setContestUrl(contestPath, config);
   runs.sort((a, b) => a.timestamp - b.timestamp);
@@ -2219,10 +2177,26 @@ async function loadAndBuildRank(
   try {
     const parser = new XcpcioParser(config, teams, runs, org);
     const contest = parser.contest();
+    contest.refLinks = [{ title: 'XCPCIO', link: contestUrlValue }];
     const problems = parser.problems();
     const markers = parser.markers();
     const series = parser.series(markers);
     const rows = parser.rows(markers);
+    if (!options.downloadBanner) {
+      if (contest.banner) {
+        contest.banner = assetPath(contest.banner, contestPath);
+      }
+      for (const { user } of rows) {
+        for (const item of [user, ...(user.teamMembers ?? [])]) {
+          for (const field of ['avatar', 'photo']) {
+            if (item[field]) {
+              const source = absoluteImageSource(item[field], dataRoot + '/');
+              item[field] = assetPath(source, contestPath);
+            }
+          }
+        }
+      }
+    }
     const penaltyMode = parser.penaltyMode();
     const onlineContest = isOnlineContest(contestPath, config);
     srkObject = buildRank(
@@ -2280,7 +2254,7 @@ export async function generateRank(
     console.log(normalizedContestPath, resolvedOutputPath);
 
     const built = await loadAndBuildRank(normalizedContestPath, {
-      downloadBanner: options.downloadBanner ?? true,
+      downloadBanner: options.downloadBanner ?? false,
       resolvedOutputPath,
       assetBaseDir: path.resolve(options.cwd ?? process.cwd(), 'assets'),
     });

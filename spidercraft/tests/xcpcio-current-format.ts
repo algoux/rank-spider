@@ -6,6 +6,7 @@ const legacyHost = 'https://board.xcpcio.com/data/icpc/51st';
 const input = 'https://board.xcpcio.com/icpc/51st/warmup/?group=official';
 const team = { team_id: '001', team_name: 'Team 1', organization_id: 'org', group: ['official', 'girl'], members: 'Alice、Bob', coaches: { name: 'Coach' } };
 const config = {
+  banner: { url: host + '/warmup/contest/banner.jpg' },
   contest_name: { texts: { 'zh-CN': '现代榜单', en: 'Modern board' }, fallback_lang: 'zh-CN' },
   start_time: '2026-12-20T09:00:00+08:00',
   end_time: '2026-12-20T10:30:00+08:00',
@@ -16,7 +17,7 @@ const config = {
   medal: { official: { gold: 1, silver: 0, bronze: 0 } },
   problems: [{ id: '01', label: 'A' }, { id: '1', label: 'B' }],
   team: { url: '../main/team.json' },
-  organizations: [{ id: 'org', name: 'Example University' }],
+  organizations: [{ id: 'org', name: 'Example University', logo: { url: 'https://xcpcio.com/board/data/icpc/51st/warmup/organizations/30/logo.d73cf1bc.png' } }],
   options: { submission_timestamp_unit: 'millisecond' },
 };
 const runs = {
@@ -47,6 +48,8 @@ async function main(): Promise<void> {
 
   try {
     const rank = await run(input);
+    assert.equal(rank.contest.banner, 'assets/banner.jpg');
+    assert.equal(rank.rows[0].user.avatar, 'assets/organization-30-logo.d73cf1bc.png');
     assert.equal(rank.contest.title.en, 'Modern board');
     assert.equal(rank.contest.startAt, config.start_time);
     assert.deepEqual(rank.contest.duration, [5400, 's']);

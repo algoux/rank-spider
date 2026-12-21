@@ -46,7 +46,7 @@ npm run xcpcio -- /ccpc/12th/guizhou-invitational -o out.srk.json
   - `/icpc/<year>/<name>` -> `icpc/icpc<year><name>.srk.json`
   - `/ccpc/<series>/<name>` -> `ccpc/ccpc<series><name>.srk.json`
   - `/provincial-contest/<year>/<name>` -> `province/ccpc<year><name>.srk.json`
-- `--no-download-banner`：只生成 SRK JSON，不下载 banner。
+- 默认只生成 SRK JSON，保留 `contest.refLinks` 和扁平的 `assets/` 相对路径。兼容 `--no-download-banner`。
 
 省略 `-o` 时：
 
@@ -60,10 +60,12 @@ npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational
 ccpc/ccpc12thguizhou-invitational.srk.json
 ```
 
-默认会按 Python 版 `rank_spider/xcpc.py` 的单次爬虫逻辑下载图片资源；如只想生成 SRK JSON，可以加上：
+收录时由 srk-collection CI 根据比赛路径和文件名下载素材。例如 `organizations/30/logo.d73cf1bc.png` 对应 `assets/organization-30-logo.d73cf1bc.png`。共享资源用 `xcpcio~` 前缀，路径分隔符用 `~` 表示。
+
+本地查看需下载图片时使用 `--download-banner`：
 
 ```bash
-npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational -o out.srk.json --no-download-banner
+npm run xcpcio -- https://board.xcpcio.com/ccpc/12th/guizhou-invitational -o out.srk.json --download-banner
 ```
 
 图片资源保存位置同 Python 版单次逻辑：`assets/<输出文件名去掉 .srk.json>/*.<ext>`。
