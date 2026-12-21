@@ -55,7 +55,7 @@ export async function plan(srk: string): Promise<Asset[]> {
     for (const member of user.teamMembers ?? []) add(member.avatar);
   }
   const dir = path.dirname(srk);
-  if (!refs.size) throw new Error('SRK has no referenced images');
+  if (!refs.size) return [];
   if (!(await fs.lstat(path.join(dir, 'assets'))).isDirectory())
     throw new Error('Expected a local assets directory');
   const sources = await readSources(srk);
@@ -64,7 +64,7 @@ export async function plan(srk: string): Promise<Asset[]> {
   for (const ref of refs) {
     const file = path.join(dir, ref);
     const bytes = await readLocal(file);
-    const image = sharp(bytes, { limitInputPixels: 32000000, failOn: 'warning' });
+    const image = sharp(bytes, { limitInputPixels: 48000000, failOn: 'warning' });
     const format = (await image.metadata()).format;
     const ext = path.extname(ref).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
     if (format !== (ext === 'avif' ? 'heif' : ext))

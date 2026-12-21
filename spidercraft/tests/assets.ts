@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { digest, writeSources } from '../src/asset-sources';
+import { LocalAssets } from '../src/adapters/xcpcio-assets';
 import { checkAlias, plan, Store, upload } from '../src/assets';
 
 async function main() {
@@ -22,6 +23,21 @@ async function main() {
           rows: [{ user: { avatar: ref, photo: ref, teamMembers: [{ avatar: ref }] } }],
         }),
       );
+    await fs.writeFile(file, JSON.stringify({ contest: {}, rows: [] }));
+    assert.deepEqual(await plan(file), []);
+    const local = new LocalAssets();
+    const banner = local.add('banner.svg', {
+      bytes: Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>',
+      ),
+    });
+    assert.equal(banner, 'assets/banner.png');
+    await local.save(
+      path.join(dir, 'svg', 'rank.srk.json'),
+      'https://board.xcpcio.com/icpc/49th/world-finals',
+      new Set([banner]),
+    );
+    assert.equal((await sharp(path.join(dir, 'svg', banner)).metadata()).format, 'png');
     await fs.mkdir(path.join(dir, 'assets'));
     await fs.writeFile(path.join(dir, ref), image);
     await fs.writeFile(path.join(dir, 'assets/unused.png'), 'not an image');

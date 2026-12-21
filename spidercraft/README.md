@@ -87,7 +87,9 @@ npm run assets -- upload exports/icpc2026nanchang-local-test/icpc2026nanchang-lo
 npm run assets -- upload exports/icpc2026nanchang-local-test/icpc2026nanchang-local-test.srk.json
 ```
 
-可用 `--out-dir <目录>` 指定导出根目录。上传时以 SRK 文件名去掉 `.srk.json` 后的部分作为 alias。只处理 Banner、队伍头像、照片和成员头像实际引用的 `assets/<文件名>`。支持 PNG、JPEG、WebP、GIF 和 AVIF，单文件上限 16 MiB、3200 万像素。图片全部通过本地检查后，命令使用 GetObject 和 PutObject 访问 `srk-storage/<alias>/assets/`。内容一致则复用，同名不同内容则报错。新上传的对象逐个读回比对 SHA-256。失败时已写入的文件会保留，可用 upload 子命令继续。不会上传 SRK。
+可用 `--out-dir <目录>` 指定导出根目录。上传时以 SRK 文件名去掉 `.srk.json` 后的部分作为 alias。只处理 Banner、队伍头像、照片和成员头像实际引用的 `assets/<文件名>`。支持 PNG、JPEG、WebP、GIF 和 AVIF，单文件上限 16 MiB、4800 万像素。图片全部通过本地检查后，命令使用 GetObject 和 PutObject 访问 `srk-storage/<alias>/assets/`。内容一致则复用，同名不同内容则报错。新上传的对象逐个读回比对 SHA-256。失败时已写入的文件会保留，可用 upload 子命令继续。不会上传 SRK。
+
+XCPCIO 图片优先使用队伍或学校明确提供的链接，缺失时按配置展开学校 Logo 和队伍照片模板。裸路径从数据根目录解析，`./` 和 `../` 相对比赛目录解析。SVG Banner 导出为静态 PNG，来源记录保留原 SVG 链接。没有图片引用时跳过 COS。
 
 ### 素材清单
 

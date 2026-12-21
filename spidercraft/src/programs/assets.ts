@@ -5,6 +5,10 @@ import { checkAlias, cosStore, plan, upload } from '../assets';
 
 async function processRank(file: string, write: boolean, envFile?: string) {
   const files = await plan(file);
+  if (!files.length) {
+    console.log('No referenced images. Skipping COS.');
+    return;
+  }
   console.log(
     file,
     files.length,

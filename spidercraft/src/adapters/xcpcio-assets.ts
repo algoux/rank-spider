@@ -1,6 +1,7 @@
 import { digest, publicURL, Sources, writeSources } from '../asset-sources';
 import path from 'path';
 import fs from 'fs-extra';
+import sharp from 'sharp';
 import PQueue from 'p-queue';
 
 type Image = { url: string } | { bytes: Buffer };
@@ -32,12 +33,13 @@ async function readImage(source: Image): Promise<Buffer> {
 
 // Only files referenced by the final rows are exported.
 export class LocalAssets {
-  private sources = new Map<string, Image>();
+  private sources = new Map<string, { image: Image; rasterize: boolean }>();
 
   add(filename: string, source: Image): string {
-    const ref = 'assets/' + filename;
+    const rasterize = /\.svg$/i.test(filename);
+    const ref = 'assets/' + (rasterize ? filename.slice(0, -4) + '.png' : filename);
     if (this.sources.has(ref)) throw new Error('Duplicate image filename: ' + ref);
-    this.sources.set(ref, source);
+    this.sources.set(ref, { image: source, rasterize });
     return ref;
   }
 
@@ -50,10 +52,15 @@ export class LocalAssets {
     const results = await Promise.allSettled(
       [...references].map((ref) =>
         queue.add(async () => {
-          const source = this.sources.get(ref);
-          if (!source) throw new Error('Unresolved image: ' + ref);
+          const entry = this.sources.get(ref);
+          if (!entry) throw new Error('Unresolved image: ' + ref);
           try {
-            const bytes = await readImage(source);
+            const source = entry.image;
+            const raw = await readImage(source);
+            // Export SVG banners as static PNGs, keeping the original URL for provenance.
+            const bytes = entry.rasterize
+              ? await sharp(raw, { limitInputPixels: 48000000 }).png().toBuffer()
+              : raw;
             if (!bytes.length) throw new Error('Empty image');
             sources.assets[ref] = {
               source: 'url' in source ? publicURL(source.url) : null,
